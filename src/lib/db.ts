@@ -1,13 +1,77 @@
-import { Pool, type PoolClient } from 'pg';
-let pool: Pool | undefined;
-export function db(): Pool {
-  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
-  return pool ??= new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+import Database from 'better-sqlite3';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname, isAbsolute, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export type Row = Record<string, any>;
+export type QueryResult = { rows: Row[]; rowCount: number };
+export type Sql = { query(statement: string, params?: unknown[]): QueryResult };
+const jsonColumns = new Set(['body', 'lines', 'payload', 'response', 'detail', 'scopes']);
+let connection: Database.Database | undefined;
+
+function location(): string {
+  const configured = process.env.SQLITE_PATH || './data/commerce.sqlite';
+  const path = resolve(configured);
+  if (process.env.NODE_ENV === 'production' && !isAbsolute(configured)) throw new Error('Production SQLITE_PATH must be absolute');
+  if (process.env.RAILWAY_ENVIRONMENT_ID) {
+    const mount = process.env.RAILWAY_VOLUME_MOUNT_PATH;
+    if (!mount || !isAbsolute(mount) || !path.startsWith(resolve(mount) + sep)) throw new Error('SQLITE_PATH must be inside the Railway volume');
+  }
+  return path;
 }
-export async function tx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await db().connect();
-  try { await client.query('BEGIN'); const value = await fn(client); await client.query('COMMIT'); return value; }
-  catch (e) { await client.query('ROLLBACK'); throw e; }
-  finally { client.release(); }
+
+function open(): Database.Database {
+  if (connection) return connection;
+  const path = location();
+  mkdirSync(dirname(path), { recursive: true });
+  const database = new Database(path, { timeout: 5000 });
+  database.pragma('journal_mode = WAL');
+  database.pragma('foreign_keys = ON');
+  database.pragma('busy_timeout = 5000');
+  database.pragma('synchronous = FULL');
+  connection = database;
+  return database;
 }
-export type Sql = Pick<PoolClient, 'query'>;
+
+function decode(row: Row): Row {
+  for (const [key, value] of Object.entries(row)) if (jsonColumns.has(key) && typeof value === 'string') row[key] = JSON.parse(value);
+  return row;
+}
+
+export function db(): Sql & { end(): void; raw(): Database.Database } {
+  return {
+    query(statement, params = []) {
+      const prepared = open().prepare(statement);
+      const values = params.map(value => value === undefined ? null : typeof value === 'boolean' ? Number(value) : Array.isArray(value) || (value && typeof value === 'object') ? JSON.stringify(value) : value);
+      const bindings = Object.fromEntries(values.map((value, index) => [String(index + 1), value]));
+      if (prepared.reader) { const rows = prepared.all(bindings).map(row => decode(row as Row)); return { rows, rowCount: rows.length }; }
+      const result = prepared.run(bindings);
+      return { rows: [], rowCount: result.changes };
+    },
+    end() { connection?.close(); connection = undefined; },
+    raw() { return open(); },
+  };
+}
+
+export function tx<T>(fn: (sql: Sql) => T): T {
+  const database = open();
+  return database.transaction(() => {
+    const value = fn(db());
+    if (value && typeof (value as any).then === 'function') throw new Error('Async SQLite transaction callback is forbidden');
+    return value;
+  }).immediate();
+}
+
+export function migrate(): void {
+  const database = open();
+  database.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP));');
+  const sql = readFileSync(fileURLToPath(new URL('../../sql/001_sqlite.sql', import.meta.url)), 'utf8');
+  database.transaction(() => {
+    const applied = database.prepare('SELECT 1 FROM schema_migrations WHERE version = 1').get();
+    if (!applied) { database.exec(sql); database.prepare('INSERT INTO schema_migrations(version) VALUES(1)').run(); }
+  }).immediate();
+}
+
+export function healthySchema(): boolean {
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 1').get());
+}

@@ -16,7 +16,8 @@ export function assertDemo(): void {
 }
 export function assertConfig(): void {
   if (process.env.NODE_ENV === 'production' && (process.env.APP_MODE === 'demo' || process.env.ENABLE_DEMO_PERSONAS === 'true')) throw new Error('Demo mode cannot run in production');
-  if (!process.env.APP_ORIGIN || !process.env.DATABASE_URL) throw new Error('APP_ORIGIN and DATABASE_URL are required');
+  if (process.env.APP_MODE !== 'demo' && process.env.APP_MODE !== 'preview') throw new Error('APP_MODE must be demo or preview');
+  if (!process.env.APP_ORIGIN || !process.env.SQLITE_PATH) throw new Error('APP_ORIGIN and SQLITE_PATH are required');
 }
 export class HttpError extends Error { constructor(public status: number, public code: string, message = code) { super(message); } }
 export function requireOrigin(req: Request): void {
@@ -33,15 +34,15 @@ export function anonymousCookie(raw: string): string { return `${anonymousCookie
 export async function actor(req: Request): Promise<Actor> {
   const bearer = req.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1];
   if (bearer) {
-    const r = await db().query('SELECT * FROM agent_credentials WHERE token_hash=$1 AND expires_at>now() AND revoked_at IS NULL', [hash(bearer)]);
+    const r = db().query('SELECT * FROM agent_credentials WHERE token_hash=?1 AND expires_at>CURRENT_TIMESTAMP AND revoked_at IS NULL', [hash(bearer)]);
     if (!r.rowCount) throw new HttpError(401, 'INVALID_CREDENTIAL');
     const a = r.rows[0];
     return { key:`agent:${a.token_hash}`, userId:a.owner_user_id, roles:[], scopes:a.scopes, creatorId:a.creator_id ?? undefined, kind:'agent' };
   }
   const session = getCookie(req,cookieName);
   if (session) {
-    const r = await db().query("SELECT s.user_id, s.portal_creator_until, array_remove(array_agg(ra.role) FILTER (WHERE ra.role<>'creator' OR ra.source='local' OR NOT EXISTS (SELECT 1 FROM external_identities ei WHERE ei.user_id=s.user_id)),NULL) roles FROM sessions s LEFT JOIN role_assignments ra ON ra.user_id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now() AND s.revoked_at IS NULL GROUP BY s.user_id,s.portal_creator_until",[hash(session)]);
-    if (r.rowCount) { const roles:string[]=r.rows[0].roles||[]; if(r.rows[0].portal_creator_until && new Date(r.rows[0].portal_creator_until).getTime()>Date.now() && !roles.includes('creator')) roles.push('creator'); return { key:`user:${r.rows[0].user_id}`, userId:r.rows[0].user_id, roles, scopes:[], kind:'user' }; }
+    const r = db().query("SELECT s.user_id,s.portal_creator_until,ra.role,ra.source,EXISTS(SELECT 1 FROM external_identities ei WHERE ei.user_id=s.user_id) linked FROM sessions s LEFT JOIN role_assignments ra ON ra.user_id=s.user_id WHERE s.token_hash=?1 AND s.expires_at>CURRENT_TIMESTAMP AND s.revoked_at IS NULL",[hash(session)]);
+    if (r.rowCount) { const roles:string[]=r.rows.filter(row=>row.role && (row.role!=='creator'||row.source==='local'||!row.linked)).map(row=>row.role); if(r.rows[0].portal_creator_until && new Date(r.rows[0].portal_creator_until.replace(' ','T')+'Z').getTime()>Date.now() && !roles.includes('creator')) roles.push('creator'); return { key:`user:${r.rows[0].user_id}`, userId:r.rows[0].user_id, roles, scopes:[], kind:'user' }; }
   }
   const anonymous=anonymousToken(req);
   return { key:anonymous?`guest:${hash(anonymous)}`:'guest:uninitialized', roles:[], scopes:[], kind:'guest' };
@@ -53,9 +54,9 @@ export function requireScope(a: Actor, scope: string): void { if (a.kind!=='agen
 export function sessionCookie(raw: string): string { return `${cookieName}=${raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${process.env.APP_ORIGIN?.startsWith('https:')?'; Secure':''}`; }
 export function guestCookie(raw: string): string { return `${guestCookieName}=${raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${process.env.APP_ORIGIN?.startsWith('https:')?'; Secure':''}`; }
 
-export async function createSession(sql: Sql, userId: string, portalCreator=false): Promise<string> {
+export function createSession(sql: Sql, userId: string, portalCreator=false): string {
   const raw = token();
-  await sql.query("INSERT INTO sessions(token_hash,user_id,expires_at,portal_creator_until) VALUES($1,$2,now()+interval '7 days',CASE WHEN $3 THEN now()+interval '1 hour' ELSE NULL END)",[hash(raw),userId,portalCreator]);
+  sql.query("INSERT INTO sessions(token_hash,user_id,expires_at,portal_creator_until) VALUES(?1,?2,datetime(CURRENT_TIMESTAMP,'+7 days'),CASE WHEN ?3 THEN datetime(CURRENT_TIMESTAMP,'+1 hour') ELSE NULL END)",[hash(raw),userId,portalCreator]);
   return raw;
 }
 export async function consumePortalLaunch(raw: string,currentUserId?:string): Promise<string> {
@@ -69,21 +70,21 @@ export async function consumePortalLaunch(raw: string,currentUserId?:string): Pr
   if (payload.typ!=='portal_module_launch' || payload.moduleSlug!=='commerce' || typeof payload.jti!=='string' || (typeof payload.userID!=='string' && typeof payload.userID!=='number') || payload.sub!==`user:${payload.userID}` || !Array.isArray(payload.scopes) || !payload.scopes.includes('profile:read') || typeof payload.iat!=='number' || typeof payload.exp!=='number' || payload.exp-payload.iat>600 || payload.exp<=payload.iat || payload.iat>Date.now()/1000+30) throw new HttpError(401,'INVALID_LAUNCH');
   const portalId = String(payload.userID);
   const name = typeof payload.name==='string' ? payload.name : 'RaidGuild member';
-  return tx(async sql => {
-    const consumed = await sql.query('INSERT INTO consumed_launches(issuer,jti) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING jti',[issuer,payload.jti]);
+  return tx(sql => {
+    const consumed = sql.query('INSERT INTO consumed_launches(issuer,jti) VALUES(?1,?2) ON CONFLICT DO NOTHING RETURNING jti',[issuer,payload.jti]);
     if (!consumed.rowCount) throw new HttpError(409,'LAUNCH_REPLAYED');
-    let identity = await sql.query('SELECT user_id FROM external_identities WHERE issuer=$1 AND portal_user_id=$2',[issuer,portalId]);
+    let identity = sql.query('SELECT user_id FROM external_identities WHERE issuer=?1 AND portal_user_id=?2',[issuer,portalId]);
     let userId: string;
     if (identity.rowCount) userId=identity.rows[0].user_id;
     else {
       userId=id('usr');
-      await sql.query('INSERT INTO users(id,display_name) VALUES($1,$2)',[userId,name]);
-      await sql.query('INSERT INTO external_identities(issuer,portal_user_id,user_id) VALUES($1,$2,$3)',[issuer,portalId,userId]);
+      sql.query('INSERT INTO users(id,display_name) VALUES(?1,?2)',[userId,name]);
+      sql.query('INSERT INTO external_identities(issuer,portal_user_id,user_id) VALUES(?1,?2,?3)',[issuer,portalId,userId]);
     }
     if(currentUserId&&currentUserId!==userId) throw new HttpError(409,'IDENTITY_SWITCH_REQUIRES_SIGNOUT');
     const allowed = (process.env.PORTAL_CREATOR_ROLES||'creator,member').split(',');
     const portalCreator = Array.isArray(payload.roles) && payload.roles.some(role=>typeof role==='string' && allowed.includes(role));
-    await sql.query('INSERT INTO audit_events(id,actor_key,action,resource_id) VALUES($1,$2,$3,$4)',[id('evt'),`portal:${portalId}`,'portal.launch',userId]);
+    sql.query('INSERT INTO audit_events(id,actor_key,action,resource_id) VALUES(?1,?2,?3,?4)',[id('evt'),`portal:${portalId}`,'portal.launch',userId]);
     return createSession(sql,userId,portalCreator);
   });
 }

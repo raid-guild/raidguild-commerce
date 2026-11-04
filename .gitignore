@@ -8,3 +8,8 @@ test-results/
 *.tsbuildinfo
 .pnpm-store/
 .playwright-browsers/
+
+/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

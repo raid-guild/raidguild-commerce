@@ -1,32 +1,25 @@
 # RaidGuild Commerce
 
-An independent RaidGuild Portal commerce module prototype. It has a Louchi storefront, creator submission and manager review, a PostgreSQL publication worker, guest demo checkout, purchase claims and a digital library. Browser screens and agent clients use the same versioned API.
+An independent RaidGuild Portal commerce module. The Louchi storefront and public API can preview the Shopify catalog; a local demo also exercises creator submissions, manager approval, mock publication, guest purchases and digital entitlements. Shopify remains the source of product price and availability when `CATALOG_PROVIDER=shopify`.
 
-**Demo only:** checkout never contacts Shopify, Printful or a card processor. Prices, artwork and products are placeholders. Do not publish the demo service as a live store.
+The hosted preview is **read only**. It cannot place orders, charge cards, publish products or run the demo worker. The Printful polo is still a placeholder and no Shopify products are published.
 
 ## Run locally
 
-Prerequisites: Node 20+, pnpm 10, Docker. This project uses its own PostgreSQL container bound to `127.0.0.1:5439`.
+Requires Node 22 and pnpm 10. SQLite is stored at `SQLITE_PATH` (default `./data/commerce.sqlite`) and needs no database container.
 
 ```bash
 cp .env.example .env.local
-# Replace SESSION_SECRET with a long random value; keep .env.local private.
 pnpm install
-docker compose up -d db
 set -a; source .env.local; set +a
 pnpm db:migrate
 pnpm db:seed
 pnpm dev
 ```
 
-In another terminal, with the same environment loaded:
+For the local demo publication worker, start another terminal with the same environment and run `pnpm worker`. Open `http://127.0.0.1:3310`. Demo checkout and delivery are simulated and never contact Shopify, Printful or a processor.
 
-```bash
-set -a; source .env.local; set +a
-pnpm worker
-```
-
-Open `http://127.0.0.1:3310`. Choose a demo identity from the account menu. The primary flow is creator submission, manager approval, publication by the worker, guest simulated checkout, proof claim and library access. Each order is kept in PostgreSQL across restarts. The local receipt displays a purchaser-scoped simulated delivery proof because no email service is configured.
+The public catalog supports `q`, `type=physical|digital`, and `sort=title|price_asc|price_desc`, for example `/api/v1/catalog/products?q=comic&type=physical`. The storefront exposes the same search, type and sort choices. These filters are applied to the small catalog returned by the selected provider; they do not need a separate search service.
 
 ## Verify
 
@@ -38,18 +31,16 @@ PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers pnpm exec playwright install chrom
 PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers pnpm test:e2e
 ```
 
-The Playwright test expects the web and worker processes plus migrated and seeded PostgreSQL. It exercises submission through guest library claim. The Vitest integration tests exercise revision approval, privacy, idempotency, claim replay, refund and Portal launch replay.
+The browser test requires the local web and worker processes with a migrated and seeded SQLite database. Unit and integration tests use a separate `data/commerce-test.sqlite` and recreate it for each run.
 
-## API and agents
+## Railway preview
 
-OpenAPI 3.1: `/.well-known/openapi.json`. The `/developers` screen links to the contract and sample sequence. Commerce mutations use an `Idempotency-Key`; browser writes require an `Origin` equal to `APP_ORIGIN`. Guest clients first call `GET /api/v1/me` to receive a browser-specific anonymous cookie. Agent requests use a scoped Bearer token. Generate a local demo creator credential with `pnpm tsx scripts/create-agent.ts`; the token is shown once. Keep it private. A creator credential needs `submissions:write:own` to create, edit or read its own offering and `submissions:submit` to submit it; it cannot approve or publish.
+The single `raidguild-commerce` service in DarkFactory uses a volume mounted at `/data` and `SQLITE_PATH=/data/commerce.sqlite`. Railway supplies `RAILWAY_VOLUME_MOUNT_PATH`; startup refuses a database path outside that mount. The container runs versioned SQLite migrations **after** the volume mounts and before starting Next.js. The health endpoint checks that the schema exists. Back up the volume; daily Railway backups are enabled for this deployment. A volume-backed service runs one replica and has a brief restart during deployment.
 
-The Portal callback is `/portal/callback`. Set `PORTAL_ISSUER`, `PORTAL_AUDIENCE` and `PORTAL_LAUNCH_SECRET` to match a registered `commerce` external module. Launch tokens are strict HS256 and single-use. Portal roles grant creator eligibility for one hour per launch; local manager rights remain separate. Existing creator grants for Portal-linked identities with unknown provenance are ignored until a store owner verifies and marks a legitimate local grant `source='local'`. The demo user switcher is disabled outside `APP_MODE=demo` and `ENABLE_DEMO_PERSONAS=true`, and the API refuses demo mode in a production process.
+Set `APP_MODE=preview`, `CATALOG_PROVIDER=shopify`, `ENABLE_DEMO_PERSONAS=false`, `SHOPIFY_STORE_DOMAIN`, `SHOPIFY_API_VERSION=2026-10`, and `SHOPIFY_STOREFRONT_PRIVATE_TOKEN`. The adapter currently supports API version `2026-10` and rejects a different configured version. The private token is server only. Headless Storefront permissions are limited to product listings. If Shopify is unavailable or the token is missing, the catalog returns an error rather than showing local demo products. `APP_ORIGIN` should match the public Railway URL. No worker runs in hosted preview.
 
-## Brand package
+## API and Portal handoff
 
-`vendor/raidguild-brand-system-0.1.0-dev.sha19e4af6.tgz` is a pinned copy from the brand repository's commit-specific artifact. SHA-512 integrity: `GOcYL766Jf9MhbYAkoNeFC/w38rxQwkXeaNXWFNug21RcjhGpG4DVqYm9fwzsZ0pZ6I1652zae6MmMT28IJv3Q==`. It supplies Louchi tokens, ThemeProvider, components and fonts. Product illustrations are local placeholders; no Grinder files are distributed.
+OpenAPI 3.1: `/.well-known/openapi.json`. The `/developers` page links to it. In the local demo, mutations use `Idempotency-Key`; browser writes require `Origin=APP_ORIGIN`, and agents use scoped Bearer credentials. The Portal callback validates signed, single-use HS256 launches and keeps local manager grants separate. Portal configuration is blank in the example environment. Production preview denies every API mutation and the Portal callback before any database side effect.
 
-## Boundary before live commerce
-
-Shopify/Printful adapters, private file delivery, real email, tax/shipping calculations, production Portal registration, project-specific game account linking, settlements and Railway deployment remain future work. Odyssy's payment verification, operating agreement, policies, shipping and final artwork must be complete before live sales. See [implementation notes](docs/IMPLEMENTATION.md) and [specification](docs/SPEC.md).
+The brand package is pinned in `vendor/raidguild-brand-system-0.1.0-dev.sha19e4af6.tgz`; product illustrations are placeholders. See [implementation notes](docs/IMPLEMENTATION.md), [decisions](docs/DECISIONS.md), and the original [specification](docs/SPEC.md). The original specification's PostgreSQL proposal has been superseded by the SQLite decision for this small single-service launch.

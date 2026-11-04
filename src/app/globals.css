@@ -59,3 +59,7 @@ h3 { font-size:24px; font-weight:800; }
 @media(max-width:800px){.hero,.two-col{grid-template-columns:1fr}.hero{padding-top:50px}.hero-mark{max-width:350px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.navlinks{gap:10px}.topbar-inner{align-items:start;padding-top:15px;padding-bottom:15px;flex-wrap:wrap}.navlinks{margin-left:0;width:100%}}
 @media(max-width:560px){.product-grid{grid-template-columns:1fr}.shell{padding:0 18px}.footer .shell{display:block}.hero-mark{display:none}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.product-card{transition:none}}
+
+.catalog-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 20px 0 28px; }
+.catalog-filters .field { min-width: 180px; flex: 1; }
+.catalog-filters .field:first-child { flex: 2; }

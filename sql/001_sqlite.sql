@@ -1,0 +1,23 @@
+CREATE TABLE users (
+ id TEXT PRIMARY KEY, display_name TEXT NOT NULL, email TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE external_identities (issuer TEXT NOT NULL, portal_user_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(issuer,portal_user_id));
+CREATE TABLE consumed_launches (issuer TEXT NOT NULL, jti TEXT NOT NULL, consumed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(issuer,jti));
+CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL, revoked_at TEXT, identity_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, portal_creator_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE role_assignments (user_id TEXT NOT NULL REFERENCES users(id), role TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'local', PRIMARY KEY(user_id,role));
+CREATE TABLE agent_credentials (token_hash TEXT PRIMARY KEY, name TEXT NOT NULL, owner_user_id TEXT NOT NULL REFERENCES users(id), scopes TEXT NOT NULL, creator_id TEXT, expires_at TEXT NOT NULL, revoked_at TEXT);
+CREATE TABLE offerings (id TEXT PRIMARY KEY, creator_id TEXT NOT NULL REFERENCES users(id), slug TEXT UNIQUE, status TEXT NOT NULL DEFAULT 'draft', current_revision INTEGER NOT NULL DEFAULT 1, approved_revision INTEGER, published_revision INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE offering_revisions (offering_id TEXT NOT NULL REFERENCES offerings(id), revision INTEGER NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), body_hash TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(offering_id,revision));
+CREATE TABLE reviews (id TEXT PRIMARY KEY, offering_id TEXT NOT NULL REFERENCES offerings(id), revision INTEGER NOT NULL, body_hash TEXT NOT NULL, reviewer_id TEXT NOT NULL REFERENCES users(id), decision TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, aggregate_id TEXT NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)), status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, error TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX jobs_kind_aggregate_revision_key ON jobs(kind,aggregate_id,json_extract(payload,'$.revision'));
+CREATE TABLE publications (offering_id TEXT PRIMARY KEY REFERENCES offerings(id), revision INTEGER NOT NULL, mock_binding TEXT NOT NULL UNIQUE, published_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE carts (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, owner_user_id TEXT REFERENCES users(id), lines TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(lines)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE orders (id TEXT PRIMARY KEY, cart_id TEXT NOT NULL UNIQUE REFERENCES carts(id), owner_user_id TEXT REFERENCES users(id), email TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', total_minor INTEGER NOT NULL, lines TEXT NOT NULL CHECK(json_valid(lines)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, paid_at TEXT);
+CREATE TABLE claims (id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, consumed_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE entitlements (id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), line_id TEXT NOT NULL, product_id TEXT NOT NULL REFERENCES offerings(id), capability TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(order_id,line_id));
+CREATE TABLE guest_access (token_hash TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), expires_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE idempotency (actor_key TEXT NOT NULL, operation TEXT NOT NULL, idem_key TEXT NOT NULL, request_hash TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL CHECK(json_valid(response)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(actor_key,operation,idem_key));
+CREATE TABLE audit_events (id TEXT PRIMARY KEY, actor_key TEXT NOT NULL, action TEXT NOT NULL, resource_id TEXT, detail TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(detail)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE outbox (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, processed_at TEXT);

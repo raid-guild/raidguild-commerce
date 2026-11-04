@@ -38,3 +38,7 @@ Status: draft for review, November 4, 2026.
 ## Current account and placeholder state
 
 A Printful account is connected to RaidGuild Store. The black Port Authority K500 polo with a small Flamingo pink crossed-swords mark is an unpublished test template, not approved final artwork. Sample ordering is deferred. Payment verification, fulfillment billing and operating agreement remain launch gates; their completion must be checked directly before enabling live commerce.
+
+## 2026-11-04 implementation update
+
+For the expected small catalog and one Railway service, the deployment uses SQLite on a persistent volume. This supersedes the PostgreSQL proposal above and in SPEC.md. Shopify remains the source of catalog prices and availability; the commerce database stores portal workflow state. The hosted slice is a read-only catalog preview with checkout, demo personas, writes and worker disabled.

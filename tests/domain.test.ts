@@ -14,12 +14,12 @@ afterAll(async()=>{await db().end()});
 describe('commerce domain',()=>{
   it('keeps drafts private, binds approval to an immutable revision, and publishes through a durable job',async()=>{
     const s=await tx(sql=>d.createSubmission(sql,creator,product()));
-    await expect(d.submission(other,s.id)).rejects.toMatchObject({status:404});
+    expect(()=>d.submission(other,s.id)).toThrowError(expect.objectContaining({status:404}));
     await tx(sql=>d.submitSubmission(sql,creator,s.id,1));
-    await expect(tx(sql=>d.reviewSubmission(sql,creator,s.id,{expectedRevision:1,decision:'approve',reason:'self'}))).rejects.toMatchObject({code:'MANAGER_REQUIRED'});
+    expect(()=>tx(sql=>d.reviewSubmission(sql,creator,s.id,{expectedRevision:1,decision:'approve',reason:'self'}))).toThrowError(expect.objectContaining({code:'MANAGER_REQUIRED'}));
     await tx(sql=>d.reviewSubmission(sql,manager,s.id,{expectedRevision:1,decision:'approve',reason:'good'}));
     await tx(sql=>d.editSubmission(sql,creator,s.id,{expectedRevision:1,body:product('Changed material title')}));
-    await expect(tx(sql=>d.publish(sql,manager,s.id,1))).rejects.toMatchObject({code:'NOT_APPROVED_REVISION'});
+    expect(()=>tx(sql=>d.publish(sql,manager,s.id,1))).toThrowError(expect.objectContaining({code:'NOT_APPROVED_REVISION'}));
     await tx(sql=>d.submitSubmission(sql,creator,s.id,2));
     await tx(sql=>d.reviewSubmission(sql,manager,s.id,{expectedRevision:2,decision:'approve',reason:'good'}));
     const queued=await tx(sql=>d.publish(sql,manager,s.id,2));
@@ -28,28 +28,28 @@ describe('commerce domain',()=>{
     const o=await d.operation(manager,queued.operationId);
     expect(o.status).toBe('done');
     expect((await d.product(s.id)).body.title).toBe('Changed material title');
-    expect((await db().query('SELECT count(*) FROM publications WHERE offering_id=$1',[s.id])).rows[0].count).toBe('1');
+    expect((db().query('SELECT count(*) count FROM publications WHERE offering_id=?1',[s.id])).rows[0].count).toBe(1);
   });
   it('replays identical commands and rejects conflicting reuse',async()=>{
     const k=id('idem');const input=product('Idempotent');
-    const first=await d.idem(creator,'submission.create',k,input,async sql=>({status:201,data:await d.createSubmission(sql,creator,input)}));
-    const again=await d.idem(creator,'submission.create',k,input,async sql=>({status:201,data:await d.createSubmission(sql,creator,input)}));
+    const first=await d.idem(creator,'submission.create',k,input,sql=>({status:201,data:d.createSubmission(sql,creator,input)}));
+    const again=await d.idem(creator,'submission.create',k,input,sql=>({status:201,data:d.createSubmission(sql,creator,input)}));
     expect(again.data.id).toBe(first.data.id);
-    await expect(d.idem(creator,'submission.create',k,product('Different'),async sql=>({status:201,data:await d.createSubmission(sql,creator,product('Different'))}))).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+    expect(()=>d.idem(creator,'submission.create',k,product('Different'),sql=>({status:201,data:d.createSubmission(sql,creator,product('Different'))}))).toThrowError(expect.objectContaining({code:'IDEMPOTENCY_CONFLICT'}));
   });
   it('isolates guest carts, claims one paid order once, and revokes only one refunded line',async()=>{
     const guest:Actor={key:`test:${id('guest')}`,roles:[],scopes:[],kind:'guest'};
     const c=await tx(sql=>d.createCart(sql,guest));
-    await expect(d.ownedCart(db(),guest,c.id,'wrong')).rejects.toMatchObject({status:404});
+    expect(()=>d.ownedCart(db(),guest,c.id,'wrong')).toThrowError(expect.objectContaining({status:404}));
     await tx(sql=>d.updateCart(sql,guest,c.id,c.cartToken,[{productId:'demo_digital',quantity:1},{productId:'demo_polo',quantity:1}]));
     const order=await tx(sql=>d.checkout(sql,guest,c.id,c.cartToken,'test@example.com'));
     await tx(sql=>d.confirmDemoPayment(sql,guest,order.orderId,c.cartToken));
     await tx(sql=>d.confirmDemoPayment(sql,guest,order.orderId,c.cartToken));
-    expect((await db().query('SELECT count(*) FROM entitlements WHERE order_id=$1',[order.orderId])).rows[0].count).toBe('1');
-    const receipt=await db().query("SELECT payload FROM outbox WHERE kind='demo_receipt' AND payload->>'orderId'=$1",[order.orderId]);
+    expect((db().query('SELECT count(*) count FROM entitlements WHERE order_id=?1',[order.orderId])).rows[0].count).toBe(1);
+    const receipt=db().query("SELECT payload FROM outbox WHERE kind='demo_receipt' AND json_extract(payload,'$.orderId')=?1",[order.orderId]);
     const claim=receipt.rows[0].payload.claim;
     const access=await tx(sql=>d.redeemClaim(sql,claim));
-    await expect(tx(sql=>d.redeemClaim(sql,claim))).rejects.toMatchObject({code:'INVALID_CLAIM'});
+    expect(()=>tx(sql=>d.redeemClaim(sql,claim))).toThrowError(expect.objectContaining({code:'INVALID_CLAIM'}));
     expect((await d.library(guest,access.guestToken)).length).toBe(1);
     expect((await d.library(guest,'bad')).length).toBe(0);
     const digitalLine=order.lines.find(l=>l.type==='digital')!;
@@ -69,29 +69,23 @@ describe('commerce domain',()=>{
     expect(checked.lines[0].title).toBe('First public version');
     const repeated=await tx(sql=>d.checkout(sql,creator,cart.id,cart.cartToken,'same@example.com'));
     expect(repeated.orderId).toBe(checked.orderId);
-    await expect(tx(sql=>d.checkout(sql,creator,cart.id,cart.cartToken,'other@example.com'))).rejects.toMatchObject({code:'CART_ALREADY_CHECKED_OUT'});
+    expect(()=>tx(sql=>d.checkout(sql,creator,cart.id,cart.cartToken,'other@example.com'))).toThrowError(expect.objectContaining({code:'CART_ALREADY_CHECKED_OUT'}));
   });
   it('requires agent submission scope and confines reads to assigned creator',async()=>{
     const agent:Actor={key:'test:agent',userId:'demo_creator',creatorId:'demo_creator',kind:'agent',roles:[],scopes:['submissions:write:own']};
-    await expect(tx(sql=>d.createSubmission(sql,{...agent,creatorId:undefined},product('Unbound agent')))).rejects.toMatchObject({code:'CREATOR_REQUIRED'});
+    expect(()=>tx(sql=>d.createSubmission(sql,{...agent,creatorId:undefined},product('Unbound agent')))).toThrowError(expect.objectContaining({code:'CREATOR_REQUIRED'}));
     const created=await tx(sql=>d.createSubmission(sql,agent,product('Agent owned')));
-    await expect(tx(sql=>d.submitSubmission(sql,agent,created.id,1))).rejects.toMatchObject({code:'SCOPE_REQUIRED'});
+    expect(()=>tx(sql=>d.submitSubmission(sql,agent,created.id,1))).toThrowError(expect.objectContaining({code:'SCOPE_REQUIRED'}));
     expect((await d.ownSubmissions(agent)).some(x=>x.id===created.id)).toBe(true);
-    await expect(d.submission({...agent,creatorId:'demo_other_creator'},created.id)).rejects.toMatchObject({status:404});
+    expect(()=>d.submission({...agent,creatorId:'demo_other_creator'},created.id)).toThrowError(expect.objectContaining({status:404}));
     await tx(sql=>d.submitSubmission(sql,{...agent,scopes:['submissions:write:own','submissions:submit']},created.id,1));
   });
-  it('preserves legacy role provenance while defaulting future grants to local',async()=>{
-    const migration=await readFile(new URL('../sql/001_init.sql',import.meta.url),'utf8');
-    const alters=migration.split('\n').filter(line=>line.startsWith('ALTER TABLE role_assignments '));
-    expect(alters).toHaveLength(2);
-    await tx(async sql=>{
-      await sql.query('CREATE TEMP TABLE role_assignments(user_id text, role text) ON COMMIT DROP');
-      await sql.query("INSERT INTO role_assignments(user_id,role) VALUES('old','creator')");
-      for(const statement of alters)await sql.query(statement);
-      await sql.query("INSERT INTO role_assignments(user_id,role) VALUES('new','creator')");
-      const sources=await sql.query('SELECT user_id,source FROM role_assignments ORDER BY user_id');
-      expect(sources.rows).toEqual([{user_id:'new',source:'local'},{user_id:'old',source:'legacy'}]);
-    });
+  it('rolls back a failed write and keeps local role provenance',()=>{
+    const role=db().query("SELECT source FROM role_assignments WHERE user_id='demo_creator' AND role='creator'");
+    expect(role.rows[0].source).toBe('local');
+    const marker=id('rollback');
+    expect(()=>tx(sql=>{ sql.query('INSERT INTO users(id,display_name) VALUES(?1,?2)',[marker,'Rollback']); throw new Error('abort'); })).toThrow('abort');
+    expect(db().query('SELECT id FROM users WHERE id=?1',[marker]).rowCount).toBe(0);
   });
   it('retries terminal publication failures without losing the earlier public version',async()=>{
     const s=await tx(sql=>d.createSubmission(sql,creator,product('Retry original')));
@@ -100,12 +94,12 @@ describe('commerce domain',()=>{
     await tx(sql=>d.editSubmission(sql,creator,s.id,{expectedRevision:1,body:product('Retry candidate')}));
     await tx(sql=>d.submitSubmission(sql,creator,s.id,2));await tx(sql=>d.reviewSubmission(sql,manager,s.id,{expectedRevision:2,decision:'approve',reason:'good'}));
     const queued=await tx(sql=>d.publish(sql,manager,s.id,2));
-    await db().query("UPDATE reviews SET body_hash='invalid' WHERE offering_id=$1 AND revision=2",[s.id]);
+    db().query("UPDATE reviews SET body_hash='invalid' WHERE offering_id=?1 AND revision=2",[s.id]);
     for(let i=0;i<5;i++)await workOnce();
     expect((await d.operation(manager,queued.operationId)).status).toBe('failed');
     expect((await d.product(s.id)).body.title).toBe('Retry original');
-    expect((await db().query('SELECT status FROM offerings WHERE id=$1',[s.id])).rows[0].status).toBe('failed');
-    await db().query('UPDATE reviews SET body_hash=(SELECT body_hash FROM offering_revisions WHERE offering_id=$1 AND revision=2) WHERE offering_id=$1 AND revision=2',[s.id]);
+    expect((db().query('SELECT status FROM offerings WHERE id=?1',[s.id])).rows[0].status).toBe('failed');
+    db().query('UPDATE reviews SET body_hash=(SELECT body_hash FROM offering_revisions WHERE offering_id=?1 AND revision=2) WHERE offering_id=?1 AND revision=2',[s.id]);
     const retried=await tx(sql=>d.publish(sql,manager,s.id,2));expect(retried.operationId).toBe(queued.operationId);
     await workOnce();expect((await d.product(s.id)).body.title).toBe('Retry candidate');
   });
@@ -117,11 +111,11 @@ describe('commerce domain',()=>{
     const uid=`test-${id('member')}`;const raw=await new SignJWT({typ:'portal_module_launch',moduleSlug:'commerce',userID:uid,scopes:['profile:read'],roles:['member']}).setProtectedHeader({alg:'HS256'}).setIssuer('https://portal.test').setAudience('commerce').setSubject(`user:${uid}`).setJti(id('jti')).setIssuedAt().setExpirationTime('60s').sign(new TextEncoder().encode(process.env.PORTAL_LAUNCH_SECRET));
     const session=await consumePortalLaunch(raw);expect(session).toBeTruthy();
     const authenticated=await actor(new Request('http://test',{headers:{cookie:`rg_commerce_session=${session}`}}));expect(authenticated.roles).toContain('creator');
-    await db().query("UPDATE sessions SET portal_creator_until=now()-interval '1 minute' WHERE token_hash=$1",[hash(session)]);
+    db().query("UPDATE sessions SET portal_creator_until=datetime(CURRENT_TIMESTAMP,'-1 minute') WHERE token_hash=?1",[hash(session)]);
     const stale=await actor(new Request('http://test',{headers:{cookie:`rg_commerce_session=${session}`}}));expect(stale.roles).not.toContain('creator');
-    await db().query("INSERT INTO role_assignments(user_id,role,source) VALUES($1,'creator','legacy') ON CONFLICT(user_id,role) DO UPDATE SET source='legacy'",[authenticated.userId]);
+    db().query("INSERT INTO role_assignments(user_id,role,source) VALUES(?1,'creator','legacy') ON CONFLICT(user_id,role) DO UPDATE SET source='legacy'",[authenticated.userId]);
     expect((await actor(new Request('http://test',{headers:{cookie:`rg_commerce_session=${session}`}}))).roles).not.toContain('creator');
-    await db().query("UPDATE role_assignments SET source='local' WHERE user_id=$1 AND role='creator'",[authenticated.userId]);
+    db().query("UPDATE role_assignments SET source='local' WHERE user_id=?1 AND role='creator'",[authenticated.userId]);
     expect((await actor(new Request('http://test',{headers:{cookie:`rg_commerce_session=${session}`}}))).roles).toContain('creator');
     await expect(consumePortalLaunch(raw)).rejects.toMatchObject({code:'LAUNCH_REPLAYED'});
   });

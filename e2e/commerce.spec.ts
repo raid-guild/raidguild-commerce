@@ -1,11 +1,11 @@
 import {test,expect} from '@playwright/test';
 import {db} from '../src/lib/db';
 test.afterEach(async()=>{
-  const ids=(await db().query("SELECT o.id FROM offerings o JOIN offering_revisions r ON r.offering_id=o.id AND r.revision=o.current_revision WHERE r.body->>'title' LIKE 'E2E Digital %'")).rows.map(r=>r.id as string);
+  const ids=(await db().query("SELECT o.id FROM offerings o JOIN offering_revisions r ON r.offering_id=o.id AND r.revision=o.current_revision WHERE json_extract(r.body,'$.title') LIKE 'E2E Digital %'")).rows.map(r=>r.id as string);
   if(!ids.length)return;
   const orders=(await db().query("SELECT id,cart_id FROM orders WHERE email='e2e@example.com'")).rows;
-  for(const order of orders){await db().query('DELETE FROM guest_access WHERE order_id=$1',[order.id]);await db().query('DELETE FROM claims WHERE order_id=$1',[order.id]);await db().query('DELETE FROM entitlements WHERE order_id=$1',[order.id]);await db().query("DELETE FROM outbox WHERE payload->>'orderId'=$1",[order.id]);await db().query('DELETE FROM orders WHERE id=$1',[order.id]);await db().query('DELETE FROM carts WHERE id=$1',[order.cart_id]);}
-  for(const offering of ids){await db().query('DELETE FROM jobs WHERE aggregate_id=$1',[offering]);await db().query('DELETE FROM publications WHERE offering_id=$1',[offering]);await db().query('DELETE FROM reviews WHERE offering_id=$1',[offering]);await db().query('DELETE FROM offering_revisions WHERE offering_id=$1',[offering]);await db().query('DELETE FROM offerings WHERE id=$1',[offering]);}
+  for(const order of orders){await db().query('DELETE FROM guest_access WHERE order_id=?1',[order.id]);await db().query('DELETE FROM claims WHERE order_id=?1',[order.id]);await db().query('DELETE FROM entitlements WHERE order_id=?1',[order.id]);await db().query("DELETE FROM outbox WHERE json_extract(payload,'$.orderId')=?1",[order.id]);await db().query('DELETE FROM orders WHERE id=?1',[order.id]);await db().query('DELETE FROM carts WHERE id=?1',[order.cart_id]);}
+  for(const offering of ids){await db().query('DELETE FROM jobs WHERE aggregate_id=?1',[offering]);await db().query('DELETE FROM publications WHERE offering_id=?1',[offering]);await db().query('DELETE FROM reviews WHERE offering_id=?1',[offering]);await db().query('DELETE FROM offering_revisions WHERE offering_id=?1',[offering]);await db().query('DELETE FROM offerings WHERE id=?1',[offering]);}
 });
 
 test('creator review publish and guest digital purchase proof',async({browser})=>{
@@ -66,7 +66,7 @@ test('anonymous browsers do not share cart idempotency records',async({browser})
   expect(ar.status()).toBe(201);expect(br.status()).toBe(201);
   const firstId=(await ar.json()).id,secondId=(await br.json()).id;
   expect(firstId).not.toBe(secondId);
-  await db().query("DELETE FROM idempotency WHERE operation='cart.create' AND response->>'id'=ANY($1)",[[firstId,secondId]]);
-  await db().query('DELETE FROM carts WHERE id=ANY($1)',[[firstId,secondId]]);
+  db().query("DELETE FROM idempotency WHERE operation='cart.create' AND json_extract(response,'$.id') IN (?1,?2)",[firstId,secondId]);
+  db().query('DELETE FROM carts WHERE id IN (?1,?2)',[firstId,secondId]);
   await first.close();await second.close();
 });
