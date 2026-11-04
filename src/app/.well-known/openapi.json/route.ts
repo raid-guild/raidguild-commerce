@@ -1,0 +1,34 @@
+const error={description:'Structured error',content:{'application/json':{schema:{$ref:'#/components/schemas/Error'}}}};
+const response=(description:string)=>({description,content:{'application/json':{schema:{type:'object'}}}});
+const request=(schema:object={type:'object'})=>({required:true,content:{'application/json':{schema}}});
+const key={name:'Idempotency-Key',in:'header',required:true,schema:{type:'string',minLength:8,maxLength:128},description:'Same actor, operation, key and body returns the original result; conflicting reuse returns 409.'};
+const idParam=(name:string)=>({name,in:'path',required:true,schema:{type:'string'}});
+const noKey=['Select a seeded demo persona','Request non-enumerating demo receipt recovery','Redeem single-use demo proof','Preview exact approved revision; manager only','Server scoped entitlement check'];
+const endpoint=(summary:string,body:object|undefined,success='200',auth='cookie',parameters:object[]=[])=>({summary,security:auth==='public'?[]:auth==='agent'?[{agentBearer:[]}]:[{sessionCookie:[]}],parameters:[...(body&&!noKey.includes(summary)? [key]:[]),...parameters],...(body?{requestBody:request(body)}:{}),responses:{[success]:response(summary),'400':error,'401':error,'403':error,'404':error,'409':error,'422':error}});
+const paths:Record<string,object>={
+ '/api/v1/catalog/products':{get:endpoint('List published products',undefined,'200','public')},
+ '/api/v1/catalog/products/{id}':{get:endpoint('Get published product',undefined,'200','public',[idParam('id')])},
+ '/api/v1/me':{get:endpoint('Inspect current actor and initialize an anonymous browser session',undefined,'200','public')},
+ '/api/v1/demo/session':{post:endpoint('Select a seeded demo persona', {type:'object',required:['persona'],properties:{persona:{enum:['creator','other_creator','manager','buyer']}}},'200','public')},
+ '/api/v1/submissions':{get:endpoint('List own submissions',undefined),post:endpoint('Create immutable revision 1',{ $ref:'#/components/schemas/ProductBody'},'201')},
+ '/api/v1/submissions/{id}':{get:endpoint('Read authorized submission',undefined,'200','cookie',[idParam('id')]),patch:endpoint('Edit an owned submission with expected revision',{type:'object',required:['expectedRevision','body'],properties:{expectedRevision:{type:'integer'},body:{$ref:'#/components/schemas/ProductBody'}}},'200','cookie',[idParam('id')])},
+ '/api/v1/submissions/{id}/submit':{post:endpoint('Submit owned revision for human review',{type:'object',required:['expectedRevision'],properties:{expectedRevision:{type:'integer'}}},'200','cookie',[idParam('id')])},
+ '/api/v1/manage/review':{get:endpoint('List pending and approved reviews; manager only',undefined)},
+ '/api/v1/submissions/{id}/reviews':{post:endpoint('Approve or request changes; manager only',{type:'object',required:['expectedRevision','decision','reason'],properties:{expectedRevision:{type:'integer'},decision:{enum:['approve','changes_requested']},reason:{type:'string'}}},'200','cookie',[idParam('id')])},
+ '/api/v1/publications/preview':{post:endpoint('Preview exact approved revision; manager only',{type:'object',required:['offeringId'],properties:{offeringId:{type:'string'}}})},
+ '/api/v1/publications':{post:endpoint('Queue durable demo publication; manager only',{type:'object',required:['offeringId','expectedRevision'],properties:{offeringId:{type:'string'},expectedRevision:{type:'integer'}}},'202')},
+ '/api/v1/operations/{id}':{get:endpoint('Get publication job state; manager only',undefined,'200','cookie',[idParam('id')])},
+ '/api/v1/carts':{post:endpoint('Create guest or member cart after anonymous session initialization',{type:'object'},'201','public')},
+ '/api/v1/carts/{id}':{get:endpoint('Get an owned cart',undefined,'200','cookie',[idParam('id')]),patch:endpoint('Set validated cart lines',{type:'object',required:['lines'],properties:{lines:{type:'array',items:{type:'object',required:['productId','quantity'],properties:{productId:{type:'string'},quantity:{type:'integer',minimum:1,maximum:10}}}}}},'200','cookie',[idParam('id')])},
+ '/api/v1/checkouts':{post:endpoint('Create simulated checkout using server prices',{type:'object',required:['cartId','email'],properties:{cartId:{type:'string'},email:{type:'string',format:'email'}}},'201')},
+ '/api/v1/demo/orders/{id}/confirm':{post:endpoint('Confirm simulated payment; demo only',{type:'object'},'200','cookie',[idParam('id')])},
+ '/api/v1/orders/{id}':{get:endpoint('Get own order or cart-bound receipt',undefined,'200','cookie',[idParam('id')])},
+ '/api/v1/demo/receipts/{id}':{get:endpoint('Read own simulated delivery proof; demo only',undefined,'200','cookie',[idParam('id')])},
+ '/api/v1/purchase-claims/request':{post:endpoint('Request non-enumerating demo receipt recovery',{type:'object',required:['orderId','email'],properties:{orderId:{type:'string'},email:{type:'string',format:'email'}}},'202','public')},
+ '/api/v1/purchase-claims/redeem':{post:endpoint('Redeem single-use demo proof',{type:'object',required:['token'],properties:{token:{type:'string'}}})},
+ '/api/v1/me/library':{get:endpoint('List own entitlements',undefined)},
+ '/api/v1/orders/{id}/refund-lines/{lineId}':{post:endpoint('Simulate line refund and revoke affected entitlement; manager only',{type:'object',required:['reason'],properties:{reason:{type:'string'}}},'200','cookie',[idParam('id'),idParam('lineId')])},
+ '/api/v1/entitlements/check':{post:endpoint('Server scoped entitlement check',{type:'object',required:['orderId','capability'],properties:{orderId:{type:'string'},capability:{type:'string'}}},'200','agent')}
+};
+const spec={openapi:'3.1.0',info:{title:'RaidGuild Commerce Demo API',version:'0.1.0',description:'Demo mode only. JSON and UI use the same domain commands. Browser writes require an Origin equal to APP_ORIGIN. Guest clients first call GET /api/v1/me to receive a browser-specific anonymous cookie. Agent Bearer credentials need submissions:write:own to create, edit and read own submissions, plus submissions:submit to submit. They never grant manager review or publication.'},servers:[{url:'/'}],paths,components:{securitySchemes:{sessionCookie:{type:'apiKey',in:'cookie',name:'rg_commerce_session'},agentBearer:{type:'http',scheme:'bearer'}},schemas:{Error:{type:'object',properties:{error:{type:'object',required:['code','message'],properties:{code:{type:'string'},message:{type:'string'}}}}},ProductBody:{type:'object',required:['title','description','type','priceMinor','currency','image','rightsConfirmed'],properties:{title:{type:'string'},description:{type:'string'},type:{enum:['physical','digital']},priceMinor:{type:'integer',minimum:0},currency:{const:'USD'},image:{type:'string'},providerRef:{type:'string'},capability:{type:'string'},rightsConfirmed:{const:true}}}}}};
+export function GET(){return Response.json(spec,{headers:{'Cache-Control':'public,max-age=300'}})}

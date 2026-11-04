@@ -1,0 +1,101 @@
+import { NextRequest } from 'next/server';
+import { db, tx } from '@/lib/db';
+import { actor, anonymousCookie, anonymousToken, assertDemo, guestCookie, guestToken, hash, HttpError, id, requireOrigin, sessionCookie, token } from '@/lib/security';
+import * as d from '@/lib/domain';
+
+export const runtime='nodejs';
+type Ctx={params:Promise<{path:string[]}>};
+const json=(data:unknown,status=200,headers?:HeadersInit)=>Response.json(data,{status,headers:{'Cache-Control':'no-store',...headers}});
+async function body(req:Request) { try { return await req.json(); } catch { throw new HttpError(400,'INVALID_JSON'); } }
+function key(req:Request){ return req.headers.get('Idempotency-Key')||undefined; }
+function browserMutation(req:Request){ if(!req.headers.get('authorization')) requireOrigin(req); }
+function guestAccess(req:Request){ return req.headers.get('cookie')?.split(';').map(s=>s.trim()).find(s=>s.startsWith('rg_commerce_claim='))?.slice('rg_commerce_claim='.length); }
+async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
+  const p=(await ctx.params).path, method=req.method, a=await actor(req);
+  if(method!=='GET') browserMutation(req);
+  if(method==='GET'&&p.join('/')==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
+  if(method!=='GET'&&a.kind==='guest'&&!anonymousToken(req)) throw new HttpError(401,'ANONYMOUS_SESSION_REQUIRED');
+  if(method==='POST'&&p.join('/')==='demo/session') {
+    assertDemo(); const {persona}=await body(req);
+    if(!['creator','other_creator','manager','buyer'].includes(persona)) throw new HttpError(422,'UNKNOWN_PERSONA');
+    const userId=`demo_${persona}`; const raw=await tx(async sql=>{
+      const session=await (await import('@/lib/security')).createSession(sql,userId);
+      await d.audit(sql,{key:`demo:${persona}`,roles:[],scopes:[],kind:'user'},'demo.login',userId);
+      return session;
+    });
+    return json({persona,userId},200,{'Set-Cookie':sessionCookie(raw)});
+  }
+  if(method==='POST'&&p.join('/')==='session/logout') {
+    const raw=req.headers.get('cookie')?.split(';').map(s=>s.trim()).find(s=>s.startsWith('rg_commerce_session='))?.slice('rg_commerce_session='.length);
+    if(raw) await db().query('UPDATE sessions SET revoked_at=now() WHERE token_hash=$1',[hash(raw)]);
+    return json({ok:true},200,{'Set-Cookie':'rg_commerce_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'});
+  }
+  if(method==='GET'&&p.join('/')==='catalog/products') return json({items:await d.catalog()});
+  if(method==='GET'&&p[0]==='catalog'&&p[1]==='products'&&p[2]) return json(await d.product(p[2]));
+  if(method==='GET'&&p.join('/')==='submissions') return json({items:await d.ownSubmissions(a)});
+  if(method==='GET'&&p[0]==='submissions'&&p[1]) return json(await d.submission(a,p[1]));
+  if(method==='GET'&&p.join('/')==='manage/review') return json({items:await d.reviewQueue(a)});
+  if(method==='GET'&&p[0]==='operations'&&p[1]) return json(await d.operation(a,p[1]));
+  if(method==='GET'&&p.join('/')==='me/library') return json({items:await d.library(a,guestAccess(req))});
+  if(method==='GET'&&p[0]==='orders'&&p[1]) return json(await d.order(a,p[1],guestToken(req),guestAccess(req)));
+  if(method==='GET'&&p[0]==='demo'&&p[1]==='receipts'&&p[2]) {
+    assertDemo(); await d.order(a,p[2],guestToken(req),guestAccess(req));
+    const r=await db().query("SELECT payload FROM outbox WHERE kind='demo_receipt' AND payload->>'orderId'=$1 ORDER BY created_at DESC LIMIT 1",[p[2]]);
+    if(!r.rowCount)throw new HttpError(404,'NOT_FOUND');
+    return json({orderId:p[2],claimToken:r.rows[0].payload.claim});
+  }
+  if(method==='GET'&&p[0]==='carts'&&p[1]) {const c=await d.ownedCart(db(),a,p[1],guestToken(req));return json({id:c.id,lines:c.lines});}
+  if(method==='POST'&&p.join('/')==='submissions') {
+    const input=await body(req); const out=await d.idem(a,'submission.create',key(req),input,async sql=>({status:201,data:await d.createSubmission(sql,a,input)})); return json(out.data,out.status);
+  }
+  if(method==='PATCH'&&p[0]==='submissions'&&p[1]&&!p[2]) {
+    const input=await body(req); const out=await d.idem(a,'submission.edit',key(req),{id:p[1],input},async sql=>({status:200,data:await d.editSubmission(sql,a,p[1],input)})); return json(out.data,out.status);
+  }
+  if(method==='POST'&&p[0]==='submissions'&&p[1]&&p[2]==='submit') {
+    const input=await body(req); const out=await d.idem(a,'submission.submit',key(req),{id:p[1],input},async sql=>({status:200,data:await d.submitSubmission(sql,a,p[1],input.expectedRevision)})); return json(out.data,out.status);
+  }
+  if(method==='POST'&&p[0]==='submissions'&&p[1]&&p[2]==='reviews') {
+    const input=await body(req); const out=await d.idem(a,'submission.review',key(req),{id:p[1],input},async sql=>({status:200,data:await d.reviewSubmission(sql,a,p[1],input)})); return json(out.data,out.status);
+  }
+  if(method==='POST'&&p.join('/')==='publications/preview') { const input=await body(req); return json(await d.previewPublication(a,input.offeringId)); }
+  if(method==='POST'&&p.join('/')==='publications') {
+    const input=await body(req); const out=await d.idem(a,'publication.create',key(req),input,async sql=>({status:202,data:await d.publish(sql,a,input.offeringId,input.expectedRevision)})); return json(out.data,out.status);
+  }
+  if(method==='POST'&&p.join('/')==='carts') {
+    const input=await body(req); const out=await d.idem(a,'cart.create',key(req),input,async sql=>({status:201,data:await d.createCart(sql,a)}));
+    const {cartToken,...safe}=out.data; return json(safe,out.status,{'Set-Cookie':guestCookie(cartToken)});
+  }
+  if(method==='PATCH'&&p[0]==='carts'&&p[1]) {
+    const input=await body(req); const out=await d.idem(a,'cart.update',key(req),{id:p[1],input},async sql=>({status:200,data:await d.updateCart(sql,a,p[1],guestToken(req),input.lines)})); return json(out.data,out.status);
+  }
+  if(method==='POST'&&p.join('/')==='checkouts') {
+    assertDemo(); const input=await body(req); const out=await d.idem(a,'checkout.create',key(req),input,async sql=>({status:201,data:await d.checkout(sql,a,input.cartId,guestToken(req),input.email)})); return json(out.data,out.status);
+  }
+  if(method==='POST'&&p[0]==='demo'&&p[1]==='orders'&&p[2]&&p[3]==='confirm') {
+    assertDemo(); const out=await d.idem(a,'payment.demo_confirm',key(req),{orderId:p[2]},async sql=>({status:200,data:await d.confirmDemoPayment(sql,a,p[2],guestToken(req))})); return json(out.data,out.status);
+  }
+  if(method==='POST'&&p.join('/')==='purchase-claims/request') {
+    assertDemo();
+    const input=await body(req); if(typeof input.email==='string'&&typeof input.orderId==='string') await tx(async sql=>{
+      const r=await sql.query("SELECT id FROM orders WHERE id=$1 AND lower(email)=lower($2) AND status='paid'",[input.orderId,input.email]);
+      if(r.rowCount){const raw=token(); await sql.query("INSERT INTO claims(id,order_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')",[id('claim'),input.orderId,hash(raw)]); await sql.query('INSERT INTO outbox(id,kind,payload) VALUES($1,$2,$3)',[id('out'),'demo_receipt',JSON.stringify({orderId:input.orderId,email:input.email,claim:raw})]);}
+    });
+    return json({message:'If this order matches, a proof link will be sent.'},202);
+  }
+  if(method==='POST'&&p.join('/')==='purchase-claims/redeem') {
+    assertDemo();
+    const input=await body(req); if(typeof input.token!=='string') throw new HttpError(422,'TOKEN_REQUIRED');
+    const out=await tx(sql=>d.redeemClaim(sql,input.token)); return json({orderId:out.orderId},200,{'Set-Cookie':`rg_commerce_claim=${out.guestToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${process.env.APP_ORIGIN?.startsWith('https:')?'; Secure':''}`});
+  }
+  if(method==='POST'&&p[0]==='orders'&&p[1]&&p[2]==='refund-lines'&&p[3]) {
+    assertDemo(); const input=await body(req); const out=await d.idem(a,'refund.demo_line',key(req),{orderId:p[1],lineId:p[3],reason:input.reason},async sql=>({status:200,data:await d.refundLine(sql,a,p[1],p[3],input.reason)})); return json(out.data,out.status);
+  }
+  if(method==='POST'&&p.join('/')==='entitlements/check') {
+    if(a.kind!=='agent'||!a.scopes.includes('entitlements:read:project')) throw new HttpError(403,'SCOPE_REQUIRED');
+    const input=await body(req); if(typeof input.orderId!=='string'||typeof input.capability!=='string') throw new HttpError(422,'INVALID_CHECK');
+    const r=await db().query("SELECT 1 FROM entitlements WHERE order_id=$1 AND capability=$2 AND status='active'",[input.orderId,input.capability]); return json({active:!!r.rowCount});
+  }
+  throw new HttpError(404,'NOT_FOUND');
+}
+async function handle(req:NextRequest,ctx:Ctx){ try{return await dispatch(req,ctx);}catch(e){if(e instanceof HttpError)return json({error:{code:e.code,message:e.message}},e.status); console.error('Commerce API error',e);return json({error:{code:'INTERNAL_ERROR',message:'Unexpected error'}},500);} }
+export const GET=handle; export const POST=handle; export const PATCH=handle;
