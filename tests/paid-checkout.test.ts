@@ -4,7 +4,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { db } from '../src/lib/db';
 import { idem } from '../src/lib/domain';
 import { createQuote, FIELD_GUIDE_ID } from '../src/lib/pricing';
-import { acceptWebhook, beginPaidCheckout, checkoutStatus, paidDownload, paidLibrary, processWebhookInbox, reconcileCheckout, recoverCheckout, redeemPurchaseProof, replayWebhook } from '../src/lib/paid-checkout';
+import { acceptWebhook, beginPaidCheckout, checkoutStatus, deliverOneReceipt, paidDownload, paidLibrary, processWebhookInbox, reconcileCheckout, recoverCheckout, redeemPurchaseProof, replayWebhook } from '../src/lib/paid-checkout';
 import { allocateCreator, approveCreatorAllocation, approveStatement, createPolicy, enterCost, financeCsv, financeExceptions, financeOverview, prepareStatement, recordCreatorPayment, recordSettlementTransfer, settlementMath, verifyCost } from '../src/lib/finance';
 import type { Actor } from '../src/lib/security';
 
@@ -30,6 +30,7 @@ function mockShopify(){
   const suffix=String(Date.now())+String(Math.floor(Math.random()*100000));
   let draftId=`gid://shopify/DraftOrder/${suffix}`;const orderId=`gid://shopify/Order/${suffix}`;
   const fetcher=vi.fn().mockImplementation(async(_url:string,options:{body:string})=>{
+    if(_url==='https://api.sendgrid.com/v3/mail/send')return {ok:true};
     const query=JSON.parse(options.body).query as string;
     if(query.includes('query CommerceVariant'))return {ok:true,json:async()=>({data:{node:{id:'gid://shopify/ProductVariant/123',inventoryItem:{requiresShipping:variantShipping}}}})};
     if(query.includes('query CommerceDraftRecovery'))return {ok:true,json:async()=>({data:{draftOrder:{id:draftId,status:recoveryCompleted?'COMPLETED':'OPEN',email:'buyer@example.com',invoiceUrl:recoveryCompleted?null:'https://example.myshopify.com/invoices/abc',order:recoveryCompleted?{id:orderId}:null,customAttributes:[{key:'rg_commerce_checkout_id',value:recoveryCheckoutId}],lineItems:{nodes:[{quantity:1,requiresShipping:false,variant:{id:'gid://shopify/ProductVariant/123'},priceOverride:recoveryCompleted?null:{amount:'5.00',currencyCode:'USD'},originalTotalSet:{shopMoney:{amount:'5.00',currencyCode:'USD'}}}]}}}})};
@@ -113,6 +114,9 @@ describe('paid Field Guide checkout and settlement evidence',()=>{
     expect(checkoutStatus(guest,checkout.id).status).toBe('paid');
     expect(db().query('SELECT kind,amount_minor FROM commerce_financial_events WHERE checkout_id=?1',[checkout.id]).rows).toEqual([{kind:'sale',amount_minor:500}]);
     const receipt=db().query("SELECT payload FROM outbox WHERE kind='paid_pdf_receipt' AND json_extract(payload,'$.checkoutId')=?1",[checkout.id]).rows[0].payload;
+    expect(await deliverOneReceipt()).toBe(true);
+    const emailRequest=shop.fetcher.mock.calls.find(call=>call[0]==='https://api.sendgrid.com/v3/mail/send');
+    expect(JSON.parse(emailRequest![1].body).tracking_settings).toEqual({click_tracking:{enable:false,enable_text:false},open_tracking:{enable:false}});
     const claim=new URL(receipt.url).searchParams.get('token')!;
     const access=redeemPurchaseProof(claim).access;
     expect(()=>redeemPurchaseProof(claim)).toThrow();

@@ -247,7 +247,7 @@ export async function deliverOneReceipt():Promise<boolean>{
   if(!key||!from)return false;
   const payload=row.payload as {email:string;url:string;checkoutId:string};
   let response:Response;
-  try{response=await fetch('https://api.sendgrid.com/v3/mail/send',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({personalizations:[{to:[{email:payload.email}]}],from:{email:from},subject:'Your RaidGuild Field Guide purchase',content:[{type:'text/plain',value:`Thank you for your RaidGuild Field Guide purchase. Open this single-use link to access your PDF: ${payload.url}\n\nPurchase reference: ${payload.checkoutId}`}] }),signal:AbortSignal.timeout(8000)});}catch{return false;}
+  try{response=await fetch('https://api.sendgrid.com/v3/mail/send',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({personalizations:[{to:[{email:payload.email}]}],from:{email:from},subject:'Your RaidGuild Field Guide purchase',content:[{type:'text/plain',value:`Thank you for your RaidGuild Field Guide purchase. Open this single-use link to access your PDF: ${payload.url}\n\nPurchase reference: ${payload.checkoutId}`}],tracking_settings:{click_tracking:{enable:false,enable_text:false},open_tracking:{enable:false}}}),signal:AbortSignal.timeout(8000)});}catch{return false;}
   if(!response.ok)return false;
   db().query('UPDATE outbox SET processed_at=CURRENT_TIMESTAMP WHERE id=?1 AND processed_at IS NULL',[row.id]);
   return true;
