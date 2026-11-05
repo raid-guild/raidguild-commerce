@@ -24,7 +24,7 @@ export function assertPreviewReadOnly(): void {
 
 export function publicConfig() {
   const reasons=paidCheckoutReadiness();
-  return { mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, submissionsEnabled: appMode() === 'demo', digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true' && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
+  return { mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo', digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true' && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
 }
 
 export function paidCheckoutReadiness():string[]{
@@ -36,5 +36,32 @@ export function paidCheckoutReadiness():string[]{
   if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
   if(!process.env.SENDGRID_API_KEY||!process.env.COMMERCE_EMAIL_FROM)reasons.push('PURCHASE_EMAIL_NOT_CONFIGURED');
   if(!assetReady())reasons.push('DIGITAL_ASSET_UNAVAILABLE');
+  return reasons;
+}
+
+const physicalProducts:Record<string,string>={
+  'gid://shopify/Product/15469758873732':'Printful polo',
+  'gid://shopify/Product/15469772210308':'Printful hoodie',
+  'gid://shopify/Product/15469868089476':'Contrado onesie',
+  'gid://shopify/Product/15469971701892':'Lulu guide',
+};
+export function physicalTestEvidence(productId:string):{provider:string;holdReference:string;shippingReference:string}|null{
+  if(!physicalProducts[productId])return null;
+  let rows:unknown;
+  try{rows=JSON.parse(process.env.PHYSICAL_TEST_PRODUCT_EVIDENCE||'{}')}catch{return null}
+  if(!rows||typeof rows!=='object'||Array.isArray(rows))return null;
+  const value=(rows as Record<string,any>)[productId];
+  if(!value||value.provider!==physicalProducts[productId]||typeof value.holdReference!=='string'||!value.holdReference.trim()||typeof value.shippingReference!=='string'||!value.shippingReference.trim())return null;
+  return {provider:value.provider,holdReference:value.holdReference.trim(),shippingReference:value.shippingReference.trim()};
+}
+export function physicalTestCheckoutReadiness(productId?:string):string[]{
+  const reasons:string[]=[];
+  if(appMode()!=='preview'||process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true')reasons.push('PHYSICAL_TEST_CHECKOUT_FLAG_OFF');
+  if(process.env.COMMERCE_CHECKOUT_MODE!=='shopify_test')reasons.push('PHYSICAL_TEST_MODE_REQUIRED');
+  if(catalogProvider()!=='shopify'||!process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN)reasons.push('SHOPIFY_CATALOG_NOT_CONFIGURED');
+  if(!adminConfigured())reasons.push('SHOPIFY_ADMIN_NOT_CONFIGURED');
+  if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
+  if(productId&&!physicalProducts[productId])reasons.push('PHYSICAL_PRODUCT_NOT_ALLOWED');
+  if(productId&&!physicalTestEvidence(productId))reasons.push('PROVIDER_HOLD_OR_SHIPPING_UNVERIFIED');
   return reasons;
 }

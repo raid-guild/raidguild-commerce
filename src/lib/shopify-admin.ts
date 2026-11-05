@@ -45,16 +45,22 @@ const createMutation=`mutation CommerceDraft($input: DraftOrderInput!) {
  draftOrderCreate(input:$input) { draftOrder { id invoiceUrl } userErrors { field message } }
 }`;
 const variantQuery=`query CommerceVariant($id: ID!) {
- node(id:$id) { ... on ProductVariant { id inventoryItem { requiresShipping } } }
+ node(id:$id) { ... on ProductVariant { id price inventoryItem { requiresShipping } product { id status } } }
 }`;
 export async function verifyDigitalVariant(variantId:string):Promise<void>{
   if(!variantPattern.test(variantId))throw new HttpError(422,'INVALID_VARIANT_ID');
   const result=await adminGraphql<{node:{id?:string;inventoryItem?:{requiresShipping?:boolean}}|null}>(variantQuery,{id:variantId});
   if(result.node?.id!==variantId||result.node.inventoryItem?.requiresShipping!==false)throw new HttpError(409,'DIGITAL_VARIANT_NOT_VERIFIED');
 }
-export async function createPaidDraft(input:{checkoutId:string;variantId:string;amountMinor:number;email:string}):Promise<{id:string;invoiceUrl:string}>{
+export async function verifyPhysicalVariant(variantId:string,productId:string,amountMinor:number):Promise<void>{
+  if(!variantPattern.test(variantId))throw new HttpError(422,'INVALID_VARIANT_ID');
+  const result=await adminGraphql<{node:{id?:string;price?:string;inventoryItem?:{requiresShipping?:boolean};product?:{id?:string;status?:string}}|null}>(variantQuery,{id:variantId});
+  const price=result.node?.price;
+  if(result.node?.id!==variantId||result.node.inventoryItem?.requiresShipping!==true||result.node.product?.id!==productId||result.node.product.status!=='ACTIVE'||!price||!/^[0-9]+(\.[0-9]{1,2})?$/.test(price)||Math.round(Number(price)*100)!==amountMinor)throw new HttpError(409,'PHYSICAL_VARIANT_NOT_VERIFIED');
+}
+export async function createPaidDraft(input:{checkoutId:string;variantId:string;amountMinor:number;email:string;physical?:boolean}):Promise<{id:string;invoiceUrl:string}>{
   if(!variantPattern.test(input.variantId)||!Number.isSafeInteger(input.amountMinor)||input.amountMinor<1||input.amountMinor>10_000_000)throw new HttpError(422,'INVALID_CHECKOUT');
-  const result=await adminGraphql<{draftOrderCreate?:{draftOrder?:{id?:string;invoiceUrl?:string};userErrors?:unknown[]}}>(createMutation,{input:{lineItems:[{variantId:input.variantId,quantity:1,priceOverride:{amount:(input.amountMinor/100).toFixed(2),currencyCode:'USD'}}],email:input.email,customAttributes:[{key:'rg_commerce_checkout_id',value:input.checkoutId}],note:`RaidGuild Commerce checkout ${input.checkoutId}`,acceptAutomaticDiscounts:false,allowDiscountCodesInCheckout:false}});
+  const result=await adminGraphql<{draftOrderCreate?:{draftOrder?:{id?:string;invoiceUrl?:string};userErrors?:unknown[]}}>(createMutation,{input:{lineItems:[{variantId:input.variantId,quantity:1,...(input.physical?{}:{priceOverride:{amount:(input.amountMinor/100).toFixed(2),currencyCode:'USD'}})}],email:input.email,customAttributes:[{key:'rg_commerce_checkout_id',value:input.checkoutId}],note:`RaidGuild Commerce checkout ${input.checkoutId}`,acceptAutomaticDiscounts:false,allowDiscountCodesInCheckout:false}});
   const draft=result.draftOrderCreate?.draftOrder;
   if(result.draftOrderCreate?.userErrors?.length||!draft?.id||!draft.invoiceUrl||!draftPattern.test(draft.id))throw new HttpError(502,'SHOPIFY_DRAFT_ORDER_REJECTED');
   let url:URL;
@@ -64,9 +70,9 @@ export async function createPaidDraft(input:{checkoutId:string;variantId:string;
 }
 
 const statusQuery=`query CommerceDraftStatus($id: ID!) {
- draftOrder(id:$id) { id status order { id test displayFinancialStatus email subtotalPriceSet { shopMoney { amount currencyCode } } totalReceivedSet { shopMoney { amount currencyCode } } totalRefundedSet { shopMoney { amount currencyCode } } totalTaxSet { shopMoney { amount currencyCode } } currentTotalTaxSet { shopMoney { amount currencyCode } } lineItems(first:2) { nodes { quantity requiresShipping variant { id } originalTotalSet { shopMoney { amount currencyCode } } } } transactionsCount { count } transactions(first:20) { id kind status gateway amountSet { shopMoney { amount currencyCode } } } } }
+ draftOrder(id:$id) { id status order { id test displayFinancialStatus email subtotalPriceSet { shopMoney { amount currencyCode } } totalReceivedSet { shopMoney { amount currencyCode } } totalRefundedSet { shopMoney { amount currencyCode } } totalTaxSet { shopMoney { amount currencyCode } } totalShippingPriceSet { shopMoney { amount currencyCode } } totalDiscountsSet { shopMoney { amount currencyCode } } totalPriceSet { shopMoney { amount currencyCode } } currentTotalTaxSet { shopMoney { amount currencyCode } } lineItems(first:2) { nodes { quantity requiresShipping variant { id } originalTotalSet { shopMoney { amount currencyCode } } } } transactionsCount { count } transactions(first:20) { id kind status gateway amountSet { shopMoney { amount currencyCode } } } } }
 }`;
-export type DraftStatus={id:string;status:string;order?:{id:string;test:boolean;displayFinancialStatus:string|null;email:string|null;subtotalPriceSet?:{shopMoney:{amount:string;currencyCode:string}};totalReceivedSet:{shopMoney:{amount:string;currencyCode:string}};totalRefundedSet:{shopMoney:{amount:string;currencyCode:string}};totalTaxSet:{shopMoney:{amount:string;currencyCode:string}};currentTotalTaxSet:{shopMoney:{amount:string;currencyCode:string}};lineItems?:{nodes:{quantity:number;requiresShipping:boolean;variant:{id:string}|null;originalTotalSet:{shopMoney:{amount:string;currencyCode:string}}}[]};transactionsCount?:{count:number};transactions:{id:string;kind:string;status:string;gateway:string;amountSet:{shopMoney:{amount:string;currencyCode:string}}}[]}|null};
+export type DraftStatus={id:string;status:string;order?:{id:string;test:boolean;displayFinancialStatus:string|null;email:string|null;subtotalPriceSet?:{shopMoney:{amount:string;currencyCode:string}};totalReceivedSet:{shopMoney:{amount:string;currencyCode:string}};totalRefundedSet:{shopMoney:{amount:string;currencyCode:string}};totalTaxSet:{shopMoney:{amount:string;currencyCode:string}};totalShippingPriceSet?:{shopMoney:{amount:string;currencyCode:string}};totalDiscountsSet?:{shopMoney:{amount:string;currencyCode:string}};totalPriceSet?:{shopMoney:{amount:string;currencyCode:string}};currentTotalTaxSet:{shopMoney:{amount:string;currencyCode:string}};lineItems?:{nodes:{quantity:number;requiresShipping:boolean;variant:{id:string}|null;originalTotalSet:{shopMoney:{amount:string;currencyCode:string}}}[]};transactionsCount?:{count:number};transactions:{id:string;kind:string;status:string;gateway:string;amountSet:{shopMoney:{amount:string;currencyCode:string}}}[]}|null};
 export async function readDraftStatus(draftId:string):Promise<DraftStatus>{
   if(!draftPattern.test(draftId))throw new HttpError(422,'INVALID_DRAFT_ID');
   const result=await adminGraphql<{draftOrder:DraftStatus|null}>(statusQuery,{id:draftId});
@@ -76,12 +82,12 @@ export async function readDraftStatus(draftId:string):Promise<DraftStatus>{
 const recoveryQuery=`query CommerceDraftRecovery($id: ID!) {
  draftOrder(id:$id) { id status email invoiceUrl order { id } customAttributes { key value } lineItems(first:2) { nodes { quantity requiresShipping variant { id } priceOverride { amount currencyCode } originalTotalSet { shopMoney { amount currencyCode } } } } }
 }`;
-export async function verifyRecoverableDraft(draftId:string,expected:{checkoutId:string;email:string;variantId:string;amountMinor:number}):Promise<{status:'OPEN'|'COMPLETED';invoiceUrl:string|null}>{
+export async function verifyRecoverableDraft(draftId:string,expected:{checkoutId:string;email:string;variantId:string;amountMinor:number;physical?:boolean}):Promise<{status:'OPEN'|'COMPLETED';invoiceUrl:string|null}>{
   if(!draftPattern.test(draftId))throw new HttpError(422,'INVALID_DRAFT_ID');
   const result=await adminGraphql<{draftOrder:{id:string;status:string;email:string|null;invoiceUrl:string|null;order:{id:string}|null;customAttributes:{key:string;value:string|null}[];lineItems:{nodes:{quantity:number;requiresShipping:boolean;variant:{id:string}|null;priceOverride:{amount:string;currencyCode:string}|null;originalTotalSet:{shopMoney:{amount:string;currencyCode:string}}}[]}}|null}>(recoveryQuery,{id:draftId});
   const draft=result.draftOrder,lines=draft?.lineItems?.nodes;
   const line=lines?.[0];const price=line?.priceOverride||line?.originalTotalSet?.shopMoney;
-  if(!draft||draft.id!==draftId||!['OPEN','COMPLETED'].includes(draft.status)||draft.email?.toLowerCase()!==expected.email.toLowerCase()||draft.customAttributes?.filter(x=>x.key==='rg_commerce_checkout_id'&&x.value===expected.checkoutId).length!==1||lines?.length!==1||line?.variant?.id!==expected.variantId||line.quantity!==1||line.requiresShipping!==false||price?.currencyCode!=='USD'||Math.round(Number(price.amount)*100)!==expected.amountMinor)throw new HttpError(409,'DRAFT_RECOVERY_MISMATCH');
+  if(!draft||draft.id!==draftId||!['OPEN','COMPLETED'].includes(draft.status)||draft.email?.toLowerCase()!==expected.email.toLowerCase()||draft.customAttributes?.filter(x=>x.key==='rg_commerce_checkout_id'&&x.value===expected.checkoutId).length!==1||lines?.length!==1||line?.variant?.id!==expected.variantId||line.quantity!==1||line.requiresShipping!==!!expected.physical||(expected.physical&&line.priceOverride!==null)||price?.currencyCode!=='USD'||Math.round(Number(price?.amount)*100)!==expected.amountMinor)throw new HttpError(409,'DRAFT_RECOVERY_MISMATCH');
   if(draft.status==='COMPLETED'){
     if(!/^gid:\/\/shopify\/Order\/[1-9][0-9]{0,19}$/.test(draft.order?.id||''))throw new HttpError(409,'DRAFT_RECOVERY_MISMATCH');
     return {status:'COMPLETED',invoiceUrl:null};

@@ -34,10 +34,10 @@ function filteredCatalog<T extends CatalogItem>(items:T[],url:string):T[]{
 async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const p=(await ctx.params).path, method=req.method;
   const path=p.join('/');
-  const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims','digital/paid-checkouts','digital/purchase-claims/request','digital/purchase-claims/redeem'].includes(path);
+  const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims','digital/paid-checkouts','physical/test-checkouts','digital/purchase-claims/request','digital/purchase-claims/redeem'].includes(path);
   const financeMutation=method==='POST'&&path.startsWith('finance/');
   const portalLogout=method==='POST'&&path==='session/logout';
-  if(method!=='GET'&&!(pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation))) assertPreviewReadOnly();
+  if(method!=='GET'&&!(pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation)||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
   if(method==='GET'&&p.join('/')==='config') return json(publicConfig());
   if(method==='GET'&&p.join('/')==='catalog/products') {
     let items:CatalogItem[]=[];
@@ -53,7 +53,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier))return json(pricing.fieldGuideProduct());
     return json(catalogProvider()==='shopify'?await shopifyProduct(identifier):d.product(identifier));
   }
-  if(appMode()==='preview'&&!pricing.digitalPocEnabled()) throw new HttpError(404,'PREVIEW_ONLY');
+  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true') throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);
   if(method!=='GET') browserMutation(req);
   if(method==='GET'&&path==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes,portalAuthenticated:!!a.portalAuthenticated,portalMember:!!a.portalMember},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
@@ -63,7 +63,17 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');
     return json(await paid.beginPaidCheckout(a,input.quoteId,input.email),201);
   }
+  if(method==='POST'&&path==='physical/test-checkouts'){
+    const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');
+    return json(await paid.beginPhysicalTestCheckout(a,input.quoteId,input.email),201);
+  }
+  if(method==='GET'&&p[0]==='physical'&&p[1]==='test-checkouts'&&p[2]){
+    const result=paid.checkoutStatus(a,p[2]);if(result.productKind!=='physical')throw new HttpError(404,'NOT_FOUND');
+    try{await paid.reconcileCheckout(p[2]);}catch(e){if(e instanceof HttpError)return json({...paid.checkoutStatus(a,p[2]),status:'needs_review',reconciliationError:e.code});throw e}
+    return json(paid.checkoutStatus(a,p[2]));
+  }
   if(method==='GET'&&p[0]==='digital'&&p[1]==='paid-checkouts'&&p[2]){
+    if(paid.checkoutStatus(a,p[2]).productKind!=='digital')throw new HttpError(404,'NOT_FOUND');
     paid.checkoutStatus(a,p[2]);
     try{await paid.reconcileCheckout(p[2]);after(()=>paid.deliverOneReceipt());}catch{}
     return json(paid.checkoutStatus(a,p[2]));

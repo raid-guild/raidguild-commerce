@@ -18,7 +18,7 @@ export function financeOverview(a:Actor){
   anyFinance(a);
   const odyssy=odyssyFinance(a);
   return {
-    events:odyssy?db().query('SELECT id,checkout_id,kind,amount_minor,currency,source,created_at FROM commerce_financial_events ORDER BY created_at DESC LIMIT 250').rows:[],
+    events:odyssy?db().query("SELECT e.id,e.checkout_id,e.kind,e.amount_minor,e.currency,e.source,e.created_at,COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id ORDER BY e.created_at DESC LIMIT 250").rows:[],
     costs:odyssy?db().query('SELECT id,checkout_id,category,amount_minor,status,evidence_ref,entered_by,verified_by,created_at FROM commerce_costs ORDER BY created_at DESC LIMIT 250').rows:[],
     exceptions:odyssy?financeExceptions():[],
     policies:odyssy?db().query('SELECT * FROM settlement_policies ORDER BY effective_from DESC').rows:[],
@@ -97,7 +97,8 @@ function periodSnapshot(sql:Sql,start:string,end:string,policy:any){
   const exceptions:any[]=[];
   const checkoutIds=new Set(events.map(e=>e.checkout_id).filter(Boolean));
   for(const checkoutId of checkoutIds){
-    const checkout=sql.query('SELECT status FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
+    const checkout=sql.query('SELECT status,checkout_mode FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
+    if(checkout?.checkout_mode!=='live')exceptions.push({checkoutId,code:'NON_LIVE_CHECKOUT'});
     if(checkout?.status==='needs_review')exceptions.push({checkoutId,code:'CHECKOUT_NEEDS_REVIEW'});
     const fee=sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id=?1 AND category='payment_fee' AND status='verified'",[checkoutId]);
     if(!fee.rowCount)exceptions.push({checkoutId,code:'PAYMENT_FEE_MISSING'});
@@ -138,11 +139,19 @@ export function approveStatement(a:Actor,statementId:string){
     return {id:statementId,status:'approved'};
   });
 }
+function assertLiveStatement(sql:Sql,snapshot:any){
+  if(!Array.isArray(snapshot?.eventIds))throw new HttpError(409,'NON_LIVE_CHECKOUT');
+  for(const eventId of snapshot.eventIds){
+    const row=sql.query("SELECT COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id WHERE e.id=?1",[eventId]).rows[0];
+    if(!row||row.checkout_mode!=='live')throw new HttpError(409,'NON_LIVE_CHECKOUT');
+  }
+}
 export function recordSettlementTransfer(a:Actor,statementId:string,paymentRef:string){
   const user=requireFinance(a,'finance_preparer');const ref=text(paymentRef);
   return tx(sql=>{
     const row=sql.query('SELECT status,prepared_by,approved_by,snapshot,policy_id FROM settlement_statements WHERE id=?1',[statementId]).rows[0];
     if(!row)throw new HttpError(404,'NOT_FOUND');if(row.status!=='approved')throw new HttpError(409,'STATEMENT_NOT_APPROVED');
+    assertLiveStatement(sql,row.snapshot);
     if(row.snapshot?.totals?.reserveMinor!==0||sql.query('SELECT reserve_bps FROM settlement_policies WHERE id=?1',[row.policy_id]).rows[0]?.reserve_bps!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
     if(row.approved_by===user)throw new HttpError(403,'SELF_PAYMENT_RECORD');
     sql.query("UPDATE settlement_statements SET status='paid',payment_ref=?2,paid_at=CURRENT_TIMESTAMP WHERE id=?1",[statementId,ref]);
@@ -153,6 +162,7 @@ export function allocateCreator(a:Actor,input:Record<string,unknown>){
   const user=requireFinance(a,'guild_finance');const settlementId=text(input.statementId,100),creatorRef=text(input.creatorRef,150),amount=integer(input.amountMinor,0,100_000_000),evidenceRef=text(input.evidenceRef);
   return tx(sql=>{
     const statement=sql.query("SELECT status,snapshot FROM settlement_statements WHERE id=?1",[settlementId]).rows[0];if(!statement||statement.status!=='paid')throw new HttpError(409,'SETTLEMENT_NOT_PAID');
+    assertLiveStatement(sql,statement.snapshot);
     if(statement.snapshot?.totals?.reserveMinor!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
     const allocated=sql.query("SELECT COALESCE(SUM(amount_minor),0) n FROM creator_allocations WHERE settlement_id=?1 AND status!='void'",[settlementId]).rows[0].n;
     if(allocated+amount>statement.snapshot.totals.payableMinor)throw new HttpError(409,'CREATOR_ALLOCATION_EXCEEDS_SETTLEMENT');
@@ -164,7 +174,8 @@ export function approveCreatorAllocation(a:Actor,allocationId:string){
   const user=requireFinance(a,'guild_finance_approver');
   return tx(sql=>{
     const row=sql.query('SELECT status,entered_by FROM creator_allocations WHERE id=?1',[allocationId]).rows[0];if(!row)throw new HttpError(404,'NOT_FOUND');
-    if(row.status!=='proposed')throw new HttpError(409,'ALLOCATION_NOT_PROPOSED');if(row.entered_by===user)throw new HttpError(403,'SELF_APPROVAL');
+    if(row.status!=='proposed')throw new HttpError(409,'ALLOCATION_NOT_PROPOSED');
+    const snapshot=sql.query('SELECT s.snapshot FROM settlement_statements s JOIN creator_allocations a ON a.settlement_id=s.id WHERE a.id=?1',[allocationId]).rows[0]?.snapshot;assertLiveStatement(sql,snapshot);if(row.entered_by===user)throw new HttpError(403,'SELF_APPROVAL');
     sql.query("UPDATE creator_allocations SET status='approved',approved_by=?2 WHERE id=?1",[allocationId,user]);return {id:allocationId,status:'approved'};
   });
 }
@@ -172,7 +183,8 @@ export function recordCreatorPayment(a:Actor,allocationId:string,paymentRef:stri
   const user=requireFinance(a,'guild_finance'),ref=text(paymentRef);
   return tx(sql=>{
     const row=sql.query('SELECT status,approved_by FROM creator_allocations WHERE id=?1',[allocationId]).rows[0];if(!row)throw new HttpError(404,'NOT_FOUND');
-    if(row.status!=='approved')throw new HttpError(409,'ALLOCATION_NOT_APPROVED');if(row.approved_by===user)throw new HttpError(403,'SELF_PAYMENT_RECORD');
+    if(row.status!=='approved')throw new HttpError(409,'ALLOCATION_NOT_APPROVED');
+    const snapshot=sql.query('SELECT s.snapshot FROM settlement_statements s JOIN creator_allocations a ON a.settlement_id=s.id WHERE a.id=?1',[allocationId]).rows[0]?.snapshot;assertLiveStatement(sql,snapshot);if(row.approved_by===user)throw new HttpError(403,'SELF_PAYMENT_RECORD');
     sql.query("UPDATE creator_allocations SET status='paid',payment_ref=?2 WHERE id=?1",[allocationId,ref]);return {id:allocationId,status:'paid'};
   });
 }
@@ -184,7 +196,7 @@ export function financeCsv(a:Actor){
     const rows=db().query("SELECT id,period_start,period_end,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end,id").rows.map(row=>({statement_id:row.id,period_start:row.period_start,period_end:row.period_end,status:row.status,net_sales_minor:row.snapshot.totals.netSalesMinor,verified_costs_minor:row.snapshot.totals.verifiedCostsMinor,admin_fee_minor:row.snapshot.totals.adminFeeMinor,reserve_minor:row.snapshot.totals.reserveMinor,payable_minor:row.snapshot.totals.payableMinor,payment_ref:row.payment_ref}));
     return [cols.join(','),...rows.map(row=>cols.map(c=>quote((row as Record<string,unknown>)[c])).join(','))].join('\r\n')+'\r\n';
   }
-  const rows=db().query('SELECT id,checkout_id,kind,amount_minor,currency,source,source_key,created_at FROM commerce_financial_events ORDER BY created_at,id').rows;
-  const cols=['id','checkout_id','kind','amount_minor','currency','source','source_key','created_at'];
+  const rows=db().query("SELECT e.id,e.checkout_id,e.kind,e.amount_minor,e.currency,e.source,e.source_key,e.created_at,COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id ORDER BY e.created_at,e.id").rows;
+  const cols=['id','checkout_id','kind','amount_minor','currency','source','source_key','created_at','checkout_mode'];
   return [cols.join(','),...rows.map(row=>cols.map(c=>quote(row[c])).join(','))].join('\r\n')+'\r\n';
 }

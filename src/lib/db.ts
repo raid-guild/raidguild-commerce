@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export type Row = Record<string, any>;
 export type QueryResult = { rows: Row[]; rowCount: number };
 export type Sql = { query(statement: string, params?: unknown[]): QueryResult };
-const jsonColumns = new Set(['body', 'lines', 'payload', 'response', 'detail', 'scopes', 'snapshot', 'evidence']);
+const jsonColumns = new Set(['body', 'lines', 'payload', 'response', 'detail', 'scopes', 'snapshot', 'evidence', 'product_snapshot']);
 let connection: Database.Database | undefined;
 
 function location(): string {
@@ -79,9 +79,14 @@ export function migrate(): void {
       database.exec(readFileSync(fileURLToPath(new URL('../../sql/003_checkout_ledger.sql', import.meta.url)), 'utf8'));
       database.prepare('INSERT INTO schema_migrations(version) VALUES(3)').run();
     }
+    const fourth = database.prepare('SELECT 1 FROM schema_migrations WHERE version = 4').get();
+    if (!fourth) {
+      database.exec(readFileSync(fileURLToPath(new URL('../../sql/004_physical_test_checkout.sql', import.meta.url)), 'utf8'));
+      database.prepare('INSERT INTO schema_migrations(version) VALUES(4)').run();
+    }
   }).immediate();
 }
 
 export function healthySchema(): boolean {
-  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 3').get());
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 4').get());
 }

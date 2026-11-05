@@ -22,6 +22,13 @@ describe('preview boundaries', () => {
       expect((await result.json()).error.code).toBe('PREVIEW_READ_ONLY');
     }
   });
+  it('keeps finance mutations closed when only the physical test flag is enabled', async () => {
+    preview();vi.stubEnv('ENABLE_PHYSICAL_TEST_CHECKOUT','true');vi.stubEnv('ENABLE_DIGITAL_POC','false');
+    const req=new NextRequest('https://preview.example/api/v1/finance/statements',{method:'POST',headers:{authorization:'Bearer token',origin:'https://preview.example'}});
+    const result=await apiPost(req,{params:Promise.resolve({path:['finance','statements']})});
+    expect(result.status).toBe(403);
+    expect((await result.json()).error.code).toBe('PREVIEW_READ_ONLY');
+  });
   it('blocks Portal launch and worker before any side effects', async () => {
     preview();
     const res=await portalCallback(new Request('https://preview.example/portal/callback?token=fake'));

@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { db, tx } from './db';
 import { type Actor, HttpError, id, requireUser } from './security';
 import { shopifyProduct, type ShopifyProduct } from './shopify';
-import { paidCheckoutReadiness } from './config';
+import { paidCheckoutReadiness, physicalTestCheckoutReadiness, physicalTestEvidence } from './config';
 
 export const FIELD_GUIDE_ID = 'rg:digital:field-guide-pdf';
 export const FIELD_GUIDE_SLUG = 'raidguild-field-guide-pdf';
@@ -94,10 +94,11 @@ export function assetReady():boolean {try { configuredAsset(); return true; } ca
 export function currentAsset(){return configuredAsset()}
 
 export async function createQuote(a:Actor,input:unknown) {
-  if(!digitalPocEnabled()) throw new HttpError(404,'NOT_FOUND');
-  const body=input as {productId?:unknown;variantId?:unknown;amountMinor?:unknown};
+  if(!digitalPocEnabled()&&!(process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true')) throw new HttpError(404,'NOT_FOUND');
+  const body=input as {productId?:unknown;variantId?:unknown;amountMinor?:unknown;checkoutIntent?:unknown};
   if(!body||typeof body.productId!=='string') throw new HttpError(422,'INVALID_QUOTE');
   if(body.productId===FIELD_GUIDE_ID||body.productId===FIELD_GUIDE_SLUG) {
+    if(!digitalPocEnabled())throw new HttpError(404,'NOT_FOUND');
     if(body.variantId!==undefined||body.amountMinor!==undefined&&(!Number.isSafeInteger(body.amountMinor)||Number(body.amountMinor)<0||Number(body.amountMinor)>10_000_000)) throw new HttpError(422,'INVALID_AMOUNT');
     const suggested=suggestedMinor();
     const amount=body.amountMinor===undefined?suggested:Number(body.amountMinor);
@@ -117,6 +118,15 @@ export async function createQuote(a:Actor,input:unknown) {
   if(product.body.type!=='physical') throw new HttpError(422,'UNSUPPORTED_PRODUCT');
   const variant=product.body.variants.find(v=>v.id===body.variantId);
   if(!variant||!variant.available||variant.currency!=='USD') throw new HttpError(422,'UNAVAILABLE_VARIANT');
+  if(body.checkoutIntent==='shopify_test'){
+    const reasons=physicalTestCheckoutReadiness(product.id);
+    const evidence=physicalTestEvidence(product.id);
+    const status=reasons.length?'physical_test_unavailable':'ready_physical_test';
+    const quote={id:id('quo'),productId:product.id,variantId:variant.id,baseMinor:variant.priceMinor,requestedMinor:null,discountBps:0,finalMinor:variant.priceMinor,status,reason:reasons[0]||null,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS,checkoutMode:'shopify_test',simulation:true};
+    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,?5,'USD',?6,NULL,0,NULL,?7,?8,?9,?10,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,product.id,variant.id,variant.priceMinor,variant.priceMinor,status,quote.reason,{checkoutMode:'shopify_test',provider:evidence?.provider||null,holdReference:evidence?.holdReference||null,shippingReference:evidence?.shippingReference||null,productTitle:product.body.title,variantTitle:variant.title}]));
+    return quote;
+  }
+  if(body.checkoutIntent!==undefined)throw new HttpError(422,'INVALID_CHECKOUT_INTENT');
   const cost=verifiedCost(variant.id);
   const discount=discountBps(a);
   const costReady=!!cost&&cost.buyer_shipping_verified===1;
