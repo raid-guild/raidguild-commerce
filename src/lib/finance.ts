@@ -1,0 +1,190 @@
+import { db, tx, type Sql } from './db';
+import { type Actor, HttpError, id } from './security';
+
+type FinanceRole='finance_preparer'|'finance_approver'|'guild_finance'|'guild_finance_approver';
+function requireFinance(a:Actor,role:FinanceRole){if(a.kind!=='user'||!a.roles.includes(role))throw new HttpError(403,'FINANCE_ROLE_REQUIRED');return a.userId!;}
+export function requireFinancePreparer(a:Actor,allowScopedAgent=false){
+  if(allowScopedAgent&&a.kind==='agent'&&agentHas(a,'finance:prepare:odyssy','finance_preparer'))return a.userId!;
+  return requireFinance(a,'finance_preparer');
+}
+function agentHas(a:Actor,scope:string,role:string){return a.kind==='agent'&&!!a.userId&&a.scopes.includes(scope)&&db().query('SELECT 1 FROM role_assignments WHERE user_id=?1 AND role=?2',[a.userId,role]).rowCount===1;}
+function anyFinance(a:Actor){if(agentHas(a,'finance:read:odyssy','finance_preparer')||agentHas(a,'finance:read:guild','guild_finance')||agentHas(a,'finance:prepare:odyssy','finance_preparer'))return;if(a.kind!=='user'||!['finance_preparer','finance_approver','guild_finance','guild_finance_approver'].some(x=>a.roles.includes(x)))throw new HttpError(403,'FINANCE_ROLE_REQUIRED');}
+function odyssyFinance(a:Actor){return a.kind==='user'&&a.roles.some(x=>x==='finance_preparer'||x==='finance_approver')||agentHas(a,'finance:read:odyssy','finance_preparer')||agentHas(a,'finance:prepare:odyssy','finance_preparer');}
+function date(value:unknown):string{if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||Number.isNaN(Date.parse(`${value}T00:00:00Z`))||new Date(`${value}T00:00:00Z`).toISOString().slice(0,10)!==value)throw new HttpError(422,'INVALID_PERIOD');return value;}
+function integer(value:unknown,min:number,max:number):number{if(!Number.isSafeInteger(value)||Number(value)<min||Number(value)>max)throw new HttpError(422,'INVALID_AMOUNT');return Number(value);}
+function text(value:unknown,max=500):string{if(typeof value!=='string'||!value.trim()||value.length>max)throw new HttpError(422,'INVALID_EVIDENCE');return value.trim();}
+
+export function financeOverview(a:Actor){
+  anyFinance(a);
+  const odyssy=odyssyFinance(a);
+  return {
+    events:odyssy?db().query('SELECT id,checkout_id,kind,amount_minor,currency,source,created_at FROM commerce_financial_events ORDER BY created_at DESC LIMIT 250').rows:[],
+    costs:odyssy?db().query('SELECT id,checkout_id,category,amount_minor,status,evidence_ref,entered_by,verified_by,created_at FROM commerce_costs ORDER BY created_at DESC LIMIT 250').rows:[],
+    exceptions:odyssy?financeExceptions():[],
+    policies:odyssy?db().query('SELECT * FROM settlement_policies ORDER BY effective_from DESC').rows:[],
+    statements:odyssy?db().query('SELECT id,period_start,period_end,version,status,snapshot,prepared_by,approved_by,payment_ref FROM settlement_statements ORDER BY period_end DESC,version DESC LIMIT 100').rows:db().query("SELECT id,period_start,period_end,version,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end DESC,version DESC LIMIT 100").rows.map(row=>({id:row.id,period_start:row.period_start,period_end:row.period_end,version:row.version,status:row.status,payment_ref:row.payment_ref,snapshot:{totals:{netSalesMinor:row.snapshot.totals.netSalesMinor,verifiedCostsMinor:row.snapshot.totals.verifiedCostsMinor,adminFeeMinor:row.snapshot.totals.adminFeeMinor,reserveMinor:row.snapshot.totals.reserveMinor,payableMinor:row.snapshot.totals.payableMinor},exceptions:[]}})),
+    creatorAllocations:a.roles.some(role=>role==='guild_finance'||role==='guild_finance_approver')||agentHas(a,'finance:read:guild','guild_finance')?db().query('SELECT id,settlement_id,creator_ref,amount_minor,status,evidence_ref,payment_ref,entered_by,approved_by FROM creator_allocations ORDER BY created_at DESC LIMIT 250').rows:[],
+  };
+}
+export function financeExceptions(){
+  const missingFees=db().query("SELECT c.id checkout_id,'PAYMENT_FEE_MISSING' code FROM checkout_attempts c WHERE c.status IN ('paid','refunded') AND NOT EXISTS(SELECT 1 FROM commerce_costs x WHERE x.checkout_id=c.id AND x.category='payment_fee' AND x.status='verified')").rows;
+  const unverified=db().query("SELECT checkout_id,'COST_UNVERIFIED' code FROM commerce_costs WHERE status='unverified'").rows;
+  const checkouts=db().query("SELECT id checkout_id,'CHECKOUT_NEEDS_REVIEW' code FROM checkout_attempts WHERE status='needs_review'").rows;
+  const webhooks=db().query("SELECT delivery_id webhook_id,'WEBHOOK_NEEDS_REVIEW' code FROM shopify_webhook_inbox WHERE status='needs_review'").rows;
+  return [...missingFees,...unverified,...checkouts,...webhooks];
+}
+export function enterCost(a:Actor,input:Record<string,unknown>){
+  const user=requireFinance(a,'finance_preparer');
+  const category=text(input.category,40);
+  if(!['production','shipping','payment_fee','platform','refund_fee','other'].includes(category))throw new HttpError(422,'INVALID_COST_CATEGORY');
+  const amount=integer(input.amountMinor,0,100_000_000),sourceKey=text(input.sourceKey,150),evidenceRef=text(input.evidenceRef,500);
+  const checkoutId=input.checkoutId===null||input.checkoutId===undefined?null:text(input.checkoutId,100);
+  return tx(sql=>{
+    const old=sql.query('SELECT id FROM commerce_costs WHERE source_key=?1',[sourceKey]);if(old.rowCount)throw new HttpError(409,'COST_SOURCE_EXISTS');
+    if(checkoutId&&!sql.query('SELECT 1 FROM checkout_attempts WHERE id=?1',[checkoutId]).rowCount)throw new HttpError(404,'CHECKOUT_NOT_FOUND');
+    const costId=id('cst');sql.query("INSERT INTO commerce_costs(id,source_key,checkout_id,category,amount_minor,currency,evidence_ref,entered_by) VALUES(?1,?2,?3,?4,?5,'USD',?6,?7)",[costId,sourceKey,checkoutId,category,amount,evidenceRef,user]);
+    return {id:costId,status:'unverified'};
+  });
+}
+export function verifyCost(a:Actor,costId:string,decision:'verified'|'rejected'){
+  const user=requireFinance(a,'finance_approver');
+  if(!['verified','rejected'].includes(decision))throw new HttpError(422,'INVALID_DECISION');
+  return tx(sql=>{
+    const cost=sql.query('SELECT * FROM commerce_costs WHERE id=?1',[costId]).rows[0];
+    if(!cost)throw new HttpError(404,'NOT_FOUND');
+    if(cost.status!=='unverified')throw new HttpError(409,'COST_ALREADY_REVIEWED');
+    if(cost.entered_by===user)throw new HttpError(403,'SELF_APPROVAL');
+    let effectiveOn:string|null=null;
+    if(decision==='verified'){
+      const eventKind=cost.category==='refund_fee'?'refund':'sale';
+      const event=cost.checkout_id?sql.query('SELECT date(created_at) event_date FROM commerce_financial_events WHERE checkout_id=?1 AND kind=?2 ORDER BY created_at LIMIT 1',[cost.checkout_id,eventKind]).rows[0]:null;
+      if(cost.checkout_id&&!event)throw new HttpError(409,'COST_EVENT_NOT_RECONCILED');
+      const eventDate=event?.event_date||sql.query("SELECT date('now') today").rows[0].today;
+      const prior=sql.query("SELECT period_end FROM settlement_statements WHERE period_start<=?1 AND period_end>=?1 AND status IN ('approved','paid') ORDER BY period_end DESC LIMIT 1",[eventDate]).rows[0];
+      effectiveOn=prior?sql.query("SELECT max(date('now'),date(?1,'+1 day')) effective",[prior.period_end]).rows[0].effective:eventDate;
+    }
+    sql.query('UPDATE commerce_costs SET status=?2,verified_by=?3,verified_at=CURRENT_TIMESTAMP,effective_on=?4 WHERE id=?1',[costId,decision,user,effectiveOn]);
+    return {id:costId,status:decision};
+  });
+}
+export function createPolicy(a:Actor,input:Record<string,unknown>){
+  const user=requireFinance(a,'finance_approver');
+  const effectiveFrom=date(input.effectiveFrom),feeBps=integer(input.feeBps,0,10000),minimum=integer(input.minimumFeeMinor,0,10_000_000),reserveBps=integer(input.reserveBps,0,10000),evidenceRef=text(input.evidenceRef);
+  if(reserveBps!==0)throw new HttpError(422,'RESERVE_LEDGER_NOT_IMPLEMENTED');
+  const mode=input.feeMode;if(mode!=='additive'&&mode!=='floor')throw new HttpError(422,'INVALID_FEE_MODE');
+  const policyId=id('pol');
+  if(db().query('SELECT 1 FROM settlement_policies WHERE effective_from=?1',[effectiveFrom]).rowCount)throw new HttpError(409,'POLICY_DATE_EXISTS');
+  db().query('INSERT INTO settlement_policies(id,effective_from,fee_bps,minimum_fee_minor,fee_mode,reserve_bps,approved_by,evidence_ref) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)',[policyId,effectiveFrom,feeBps,minimum,mode,reserveBps,user,evidenceRef]);
+  return {id:policyId};
+}
+
+export type SettlementMath={salesMinor:number;refundsMinor:number;netSalesMinor:number;verifiedCostsMinor:number;feeBaseMinor:number;adminFeeMinor:number;reserveMinor:number;payableMinor:number};
+export function settlementMath(sales:number,refunds:number,costs:number,policy:{fee_bps:number;minimum_fee_minor:number;fee_mode:'additive'|'floor';reserve_bps:number}):SettlementMath{
+  if(policy.reserve_bps!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
+  const netSales=sales+refunds,base=Math.max(0,netSales-costs);
+  const percentage=Math.ceil(base*policy.fee_bps/10000);
+  const fee=policy.fee_mode==='additive'?policy.minimum_fee_minor+percentage:Math.max(policy.minimum_fee_minor,percentage);
+  const reserve=0;
+  return {salesMinor:sales,refundsMinor:refunds,netSalesMinor:netSales,verifiedCostsMinor:costs,feeBaseMinor:base,adminFeeMinor:fee,reserveMinor:reserve,payableMinor:netSales-costs-fee-reserve};
+}
+function periodSnapshot(sql:Sql,start:string,end:string,policy:any){
+  if(!policy||policy.reserve_bps!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
+  const events=sql.query("SELECT id,checkout_id,kind,amount_minor,source_key FROM commerce_financial_events WHERE date(created_at)>=?1 AND date(created_at)<=?2 ORDER BY created_at,id",[start,end]).rows;
+  const costs=sql.query("SELECT id,checkout_id,category,amount_minor,status FROM commerce_costs WHERE status='verified' AND effective_on>=?1 AND effective_on<=?2 ORDER BY created_at,id",[start,end]).rows;
+  const sale=events.filter(e=>e.kind==='sale').reduce((s,e)=>s+e.amount_minor,0);
+  const refunds=events.filter(e=>e.kind==='refund').reduce((s,e)=>s+e.amount_minor,0);
+  const verifiedCosts=costs.filter(c=>c.status==='verified').reduce((s,c)=>s+c.amount_minor,0);
+  const exceptions:any[]=[];
+  const checkoutIds=new Set(events.map(e=>e.checkout_id).filter(Boolean));
+  for(const checkoutId of checkoutIds){
+    const checkout=sql.query('SELECT status FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
+    if(checkout?.status==='needs_review')exceptions.push({checkoutId,code:'CHECKOUT_NEEDS_REVIEW'});
+    const fee=sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id=?1 AND category='payment_fee' AND status='verified'",[checkoutId]);
+    if(!fee.rowCount)exceptions.push({checkoutId,code:'PAYMENT_FEE_MISSING'});
+    const pendingCost=sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id=?1 AND status='unverified'",[checkoutId]);
+    if(pendingCost.rowCount)exceptions.push({checkoutId,code:'COST_UNVERIFIED'});
+  }
+  if(sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id IS NULL AND status='unverified' AND date(created_at)>=?1 AND date(created_at)<=?2 LIMIT 1",[start,end]).rowCount)exceptions.push({code:'STORE_COST_UNVERIFIED'});
+  if(sql.query("SELECT 1 FROM shopify_webhook_inbox WHERE status='needs_review' AND date(received_at)>=?1 AND date(received_at)<=?2 LIMIT 1",[start,end]).rowCount)exceptions.push({code:'WEBHOOK_NEEDS_REVIEW'});
+  const totals=settlementMath(sale,refunds,verifiedCosts,policy);
+  if(totals.payableMinor<0)exceptions.push({code:'NEGATIVE_SETTLEMENT_REQUIRES_FUNDING'});
+  return {periodStart:start,periodEnd:end,policyId:policy.id,eventIds:events.map(e=>e.id),costIds:costs.map(c=>c.id),totals,exceptions};
+}
+export function prepareStatement(a:Actor,input:Record<string,unknown>){
+  const user=requireFinancePreparer(a,true);const start=date(input.periodStart),end=date(input.periodEnd);
+  if(start>end)throw new HttpError(422,'INVALID_PERIOD');
+  return tx(sql=>{
+    const policy=sql.query('SELECT * FROM settlement_policies WHERE effective_from<=?1 ORDER BY effective_from DESC LIMIT 1',[start]).rows[0];
+    if(!policy)throw new HttpError(409,'SETTLEMENT_POLICY_MISSING');
+    const snapshot=periodSnapshot(sql,start,end,policy);
+    const version=(sql.query('SELECT MAX(version) n FROM settlement_statements WHERE period_start=?1 AND period_end=?2',[start,end]).rows[0]?.n||0)+1;
+    const statementId=id('stm');
+    sql.query("INSERT INTO settlement_statements(id,period_start,period_end,policy_id,version,snapshot,prepared_by) VALUES(?1,?2,?3,?4,?5,?6,?7)",[statementId,start,end,policy.id,version,snapshot,user]);
+    return {id:statementId,version,status:'draft',snapshot};
+  });
+}
+export function approveStatement(a:Actor,statementId:string){
+  const user=requireFinance(a,'finance_approver');
+  return tx(sql=>{
+    const row=sql.query('SELECT * FROM settlement_statements WHERE id=?1',[statementId]).rows[0];
+    if(!row)throw new HttpError(404,'NOT_FOUND');if(row.status!=='draft')throw new HttpError(409,'STATEMENT_NOT_DRAFT');
+    if(row.prepared_by===user)throw new HttpError(403,'SELF_APPROVAL');
+    const policy=sql.query('SELECT * FROM settlement_policies WHERE id=?1',[row.policy_id]).rows[0];
+    const current=periodSnapshot(sql,row.period_start,row.period_end,policy);
+    if(JSON.stringify(current)!==JSON.stringify(row.snapshot))throw new HttpError(409,'STATEMENT_STALE');
+    if(current.exceptions.length)throw new HttpError(409,'STATEMENT_HAS_EXCEPTIONS');
+    if(sql.query("SELECT 1 FROM settlement_statements WHERE period_start<=?2 AND period_end>=?1 AND status IN ('approved','paid')",[row.period_start,row.period_end]).rowCount)throw new HttpError(409,'PERIOD_ALREADY_APPROVED');
+    sql.query("UPDATE settlement_statements SET status='approved',approved_by=?2,approved_at=CURRENT_TIMESTAMP WHERE id=?1",[statementId,user]);
+    return {id:statementId,status:'approved'};
+  });
+}
+export function recordSettlementTransfer(a:Actor,statementId:string,paymentRef:string){
+  const user=requireFinance(a,'finance_preparer');const ref=text(paymentRef);
+  return tx(sql=>{
+    const row=sql.query('SELECT status,prepared_by,approved_by,snapshot,policy_id FROM settlement_statements WHERE id=?1',[statementId]).rows[0];
+    if(!row)throw new HttpError(404,'NOT_FOUND');if(row.status!=='approved')throw new HttpError(409,'STATEMENT_NOT_APPROVED');
+    if(row.snapshot?.totals?.reserveMinor!==0||sql.query('SELECT reserve_bps FROM settlement_policies WHERE id=?1',[row.policy_id]).rows[0]?.reserve_bps!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
+    if(row.approved_by===user)throw new HttpError(403,'SELF_PAYMENT_RECORD');
+    sql.query("UPDATE settlement_statements SET status='paid',payment_ref=?2,paid_at=CURRENT_TIMESTAMP WHERE id=?1",[statementId,ref]);
+    return {id:statementId,status:'paid',paymentRef:ref};
+  });
+}
+export function allocateCreator(a:Actor,input:Record<string,unknown>){
+  const user=requireFinance(a,'guild_finance');const settlementId=text(input.statementId,100),creatorRef=text(input.creatorRef,150),amount=integer(input.amountMinor,0,100_000_000),evidenceRef=text(input.evidenceRef);
+  return tx(sql=>{
+    const statement=sql.query("SELECT status,snapshot FROM settlement_statements WHERE id=?1",[settlementId]).rows[0];if(!statement||statement.status!=='paid')throw new HttpError(409,'SETTLEMENT_NOT_PAID');
+    if(statement.snapshot?.totals?.reserveMinor!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
+    const allocated=sql.query("SELECT COALESCE(SUM(amount_minor),0) n FROM creator_allocations WHERE settlement_id=?1 AND status!='void'",[settlementId]).rows[0].n;
+    if(allocated+amount>statement.snapshot.totals.payableMinor)throw new HttpError(409,'CREATOR_ALLOCATION_EXCEEDS_SETTLEMENT');
+    const allocationId=id('alc');sql.query('INSERT INTO creator_allocations(id,settlement_id,creator_ref,amount_minor,evidence_ref,entered_by) VALUES(?1,?2,?3,?4,?5,?6)',[allocationId,settlementId,creatorRef,amount,evidenceRef,user]);
+    return {id:allocationId,status:'proposed'};
+  });
+}
+export function approveCreatorAllocation(a:Actor,allocationId:string){
+  const user=requireFinance(a,'guild_finance_approver');
+  return tx(sql=>{
+    const row=sql.query('SELECT status,entered_by FROM creator_allocations WHERE id=?1',[allocationId]).rows[0];if(!row)throw new HttpError(404,'NOT_FOUND');
+    if(row.status!=='proposed')throw new HttpError(409,'ALLOCATION_NOT_PROPOSED');if(row.entered_by===user)throw new HttpError(403,'SELF_APPROVAL');
+    sql.query("UPDATE creator_allocations SET status='approved',approved_by=?2 WHERE id=?1",[allocationId,user]);return {id:allocationId,status:'approved'};
+  });
+}
+export function recordCreatorPayment(a:Actor,allocationId:string,paymentRef:string){
+  const user=requireFinance(a,'guild_finance'),ref=text(paymentRef);
+  return tx(sql=>{
+    const row=sql.query('SELECT status,approved_by FROM creator_allocations WHERE id=?1',[allocationId]).rows[0];if(!row)throw new HttpError(404,'NOT_FOUND');
+    if(row.status!=='approved')throw new HttpError(409,'ALLOCATION_NOT_APPROVED');if(row.approved_by===user)throw new HttpError(403,'SELF_PAYMENT_RECORD');
+    sql.query("UPDATE creator_allocations SET status='paid',payment_ref=?2 WHERE id=?1",[allocationId,ref]);return {id:allocationId,status:'paid'};
+  });
+}
+export function financeCsv(a:Actor){
+  anyFinance(a);
+  const quote=(v:unknown)=>{const raw=String(v??'').replace(/[\r\n\t]/g,' ');const safe=/^[=+\-@]/.test(raw)?`'${raw}`:raw;return `"${safe.replaceAll('"','""')}"`};
+  if(!odyssyFinance(a)){
+    const cols=['statement_id','period_start','period_end','status','net_sales_minor','verified_costs_minor','admin_fee_minor','reserve_minor','payable_minor','payment_ref'];
+    const rows=db().query("SELECT id,period_start,period_end,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end,id").rows.map(row=>({statement_id:row.id,period_start:row.period_start,period_end:row.period_end,status:row.status,net_sales_minor:row.snapshot.totals.netSalesMinor,verified_costs_minor:row.snapshot.totals.verifiedCostsMinor,admin_fee_minor:row.snapshot.totals.adminFeeMinor,reserve_minor:row.snapshot.totals.reserveMinor,payable_minor:row.snapshot.totals.payableMinor,payment_ref:row.payment_ref}));
+    return [cols.join(','),...rows.map(row=>cols.map(c=>quote((row as Record<string,unknown>)[c])).join(','))].join('\r\n')+'\r\n';
+  }
+  const rows=db().query('SELECT id,checkout_id,kind,amount_minor,currency,source,source_key,created_at FROM commerce_financial_events ORDER BY created_at,id').rows;
+  const cols=['id','checkout_id','kind','amount_minor','currency','source','source_key','created_at'];
+  return [cols.join(','),...rows.map(row=>cols.map(c=>quote(row[c])).join(','))].join('\r\n')+'\r\n';
+}

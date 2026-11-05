@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { db, tx } from './db';
 import { type Actor, HttpError, id, requireUser } from './security';
 import { shopifyProduct, type ShopifyProduct } from './shopify';
+import { paidCheckoutReadiness } from './config';
 
 export const FIELD_GUIDE_ID = 'rg:digital:field-guide-pdf';
 export const FIELD_GUIDE_SLUG = 'raidguild-field-guide-pdf';
@@ -90,6 +91,7 @@ function configuredAsset():{path:string;sha256:string;size:number} {
 }
 
 export function assetReady():boolean {try { configuredAsset(); return true; } catch { return false; }}
+export function currentAsset(){return configuredAsset()}
 
 export async function createQuote(a:Actor,input:unknown) {
   if(!digitalPocEnabled()) throw new HttpError(404,'NOT_FOUND');
@@ -101,11 +103,11 @@ export async function createQuote(a:Actor,input:unknown) {
     const amount=body.amountMinor===undefined?suggested:Number(body.amountMinor);
     if(amount===0&&!freeClaimReady())throw new HttpError(503,'FREE_CLAIM_NOT_READY');
     if(amount===0&&!a.portalAuthenticated) throw new HttpError(401,'PORTAL_LOGIN_REQUIRED');
-    const asset=amount===0?configuredAsset():null;
+    const asset=assetReady()?configuredAsset():null;
     const feeBps=Number(process.env.DIGITAL_PAYMENT_FEE_BPS||290);
     const fixed=Number(process.env.DIGITAL_PAYMENT_FEE_FIXED_MINOR||30);
     const paidFloor=floorMinor(0,0,feeBps,fixed);
-    const status=amount===0?'ready_free':amount<paidFloor?'below_payment_cost':'paid_checkout_unavailable';
+    const status=amount===0?'ready_free':amount<paidFloor?'below_payment_cost':paidCheckoutReadiness().length?'paid_checkout_unavailable':'ready_paid';
     const quote={id:id('quo'),productId:FIELD_GUIDE_ID,variantId:null,baseMinor:suggested,requestedMinor:amount,discountBps:0,floorMinor:amount===0?0:paidFloor,finalMinor:amount,status,reason:status==='below_payment_cost'?'PAYMENT_COST_FLOOR':status==='paid_checkout_unavailable'?'PAID_CHECKOUT_NOT_CONFIGURED':null,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS};
     tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,NULL,'USD',?5,?6,0,?7,?8,?9,?10,?11,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,quote.productId,quote.baseMinor,amount,quote.floorMinor,amount,status,quote.reason,JSON.stringify({assetSha256:asset?.sha256||null,suggestedMinor:suggested})]));
     const {floorMinor:internalFloor,...publicQuote}=quote; return publicQuote;

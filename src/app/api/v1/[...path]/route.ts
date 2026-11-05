@@ -1,18 +1,23 @@
 import { NextRequest } from 'next/server';
 import { db, tx } from '@/lib/db';
-import { actor, anonymousCookie, anonymousToken, assertDemo, createSession, guestCookie, guestToken, hash, HttpError, id, requireOrigin, sessionCookie, token } from '@/lib/security';
+import { actor, anonymousCookie, anonymousToken, assertDemo, canonicalHash, createSession, guestCookie, guestToken, hash, HttpError, id, requireOrigin, sessionCookie, token } from '@/lib/security';
 import * as d from '@/lib/domain';
 import { appMode, assertPreviewReadOnly, catalogProvider, publicConfig } from '@/lib/config';
 import { shopifyCatalog, shopifyProduct } from '@/lib/shopify';
 import * as pricing from '@/lib/pricing';
+import * as paid from '@/lib/paid-checkout';
+import * as finance from '@/lib/finance';
+import { after } from 'next/server';
 
 export const runtime='nodejs';
 type Ctx={params:Promise<{path:string[]}>};
 const json=(data:unknown,status=200,headers?:HeadersInit)=>Response.json(data,{status,headers:{'Cache-Control':'no-store',...headers}});
 async function body(req:Request) { try { return await req.json(); } catch { throw new HttpError(400,'INVALID_JSON'); } }
 function key(req:Request){ return req.headers.get('Idempotency-Key')||undefined; }
+function financeWrite<T>(req:Request,a:Awaited<ReturnType<typeof actor>>,op:string,input:unknown,fn:()=>T,status=200){const out=d.idem(a,op,key(req),input,()=>({status,data:fn()}));return json(out.data,out.status);}
 function browserMutation(req:Request){ if(!req.headers.get('authorization')) requireOrigin(req); }
 function guestAccess(req:Request){ return req.headers.get('cookie')?.split(';').map(s=>s.trim()).find(s=>s.startsWith('rg_commerce_claim='))?.slice('rg_commerce_claim='.length); }
+function paidAccess(req:Request){return req.headers.get('cookie')?.split(';').map(s=>s.trim()).find(s=>s.startsWith('rg_paid_purchase='))?.slice('rg_paid_purchase='.length);}
 type CatalogItem={body:{title:string;description:string;type:string;priceMinor:number}};
 function filteredCatalog<T extends CatalogItem>(items:T[],url:string):T[]{
   const params=new URL(url).searchParams;
@@ -29,9 +34,10 @@ function filteredCatalog<T extends CatalogItem>(items:T[],url:string):T[]{
 async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const p=(await ctx.params).path, method=req.method;
   const path=p.join('/');
-  const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims'].includes(path);
+  const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims','digital/paid-checkouts','digital/purchase-claims/request','digital/purchase-claims/redeem'].includes(path);
+  const financeMutation=method==='POST'&&path.startsWith('finance/');
   const portalLogout=method==='POST'&&path==='session/logout';
-  if(method!=='GET'&&!(pricing.digitalPocEnabled()&&(pricingMutation||portalLogout))) assertPreviewReadOnly();
+  if(method!=='GET'&&!(pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation))) assertPreviewReadOnly();
   if(method==='GET'&&p.join('/')==='config') return json(publicConfig());
   if(method==='GET'&&p.join('/')==='catalog/products') {
     let items:CatalogItem[]=[];
@@ -53,12 +59,59 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='GET'&&path==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes,portalAuthenticated:!!a.portalAuthenticated,portalMember:!!a.portalMember},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
   if(method!=='GET'&&a.kind==='guest'&&!anonymousToken(req)) throw new HttpError(401,'ANONYMOUS_SESSION_REQUIRED');
   if(method==='POST'&&path==='pricing/quotes') return json(await pricing.createQuote(a,await body(req)),201);
+  if(method==='POST'&&path==='digital/paid-checkouts') {
+    const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');
+    return json(await paid.beginPaidCheckout(a,input.quoteId,input.email),201);
+  }
+  if(method==='GET'&&p[0]==='digital'&&p[1]==='paid-checkouts'&&p[2]){
+    paid.checkoutStatus(a,p[2]);
+    try{await paid.reconcileCheckout(p[2]);after(()=>paid.deliverOneReceipt());}catch{}
+    return json(paid.checkoutStatus(a,p[2]));
+  }
+  if(method==='POST'&&path==='digital/purchase-claims/request'){
+    const input=await body(req);if(typeof input.checkoutId==='string'&&typeof input.email==='string')paid.requestPurchaseProof(input.checkoutId,input.email);
+    return json({message:'If this purchase matches, a fresh access link will be emailed.'},202);
+  }
+  if(method==='POST'&&path==='digital/purchase-claims/redeem'){
+    const input=await body(req);const result=paid.redeemPurchaseProof(input.token);
+    return json({checkoutId:result.checkoutId},200,{'Set-Cookie':`rg_paid_purchase=${result.access}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${process.env.APP_ORIGIN?.startsWith('https:')?'; Secure':''}`});
+  }
   if(method==='POST'&&path==='digital/free-claims') {
     const input=await body(req); if(typeof input.quoteId!=='string')throw new HttpError(422,'QUOTE_ID_REQUIRED');
     return json(pricing.freeClaim(a,input.quoteId),201);
   }
-  if(method==='GET'&&path==='digital/library') return json({items:pricing.digitalLibrary(a)});
+  if(method==='GET'&&path==='digital/library') return json({items:[...pricing.digitalLibrary(a),...paid.paidLibrary(a,paidAccess(req))]});
   if(method==='GET'&&p[0]==='digital'&&p[1]==='grants'&&p[2]&&p[3]==='download') return pricing.download(a,p[2]);
+  if(method==='GET'&&p[0]==='digital'&&p[1]==='paid-grants'&&p[2]&&p[3]==='download')return paid.paidDownload(a,p[2],paidAccess(req));
+  if(method==='GET'&&path==='finance/overview')return json(finance.financeOverview(a));
+  if(method==='GET'&&path==='finance/events.csv')return new Response(finance.financeCsv(a),{headers:{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="commerce-events.csv"','Cache-Control':'no-store'}});
+  if(method==='POST'&&path==='finance/costs'){const input=await body(req);return financeWrite(req,a,'finance.cost',input,()=>finance.enterCost(a,input),201);}
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='checkouts'&&p[2]&&p[3]==='reconcile'){
+    finance.requireFinancePreparer(a);return json(await paid.reconcileCheckout(p[2]));
+  }
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='checkouts'&&p[2]&&p[3]==='recover'){
+    finance.requireFinancePreparer(a);if(!key(req)||key(req)!.length<8||key(req)!.length>128)throw new HttpError(400,'IDEMPOTENCY_KEY_REQUIRED');const input=await body(req);
+    const payload={id:p[2],input};
+    const prior=db().query('SELECT request_hash,status,response FROM idempotency WHERE actor_key=?1 AND operation=?2 AND idem_key=?3',[a.key,'finance.checkout.recover',key(req)]).rows[0];
+    if(prior){if(prior.request_hash!==canonicalHash(payload))throw new HttpError(409,'IDEMPOTENCY_CONFLICT');return json(prior.response,prior.status);}
+    const recovery=await paid.recoverCheckout(a,p[2],input);
+    return financeWrite(req,a,'finance.checkout.recover',payload,()=>recovery);
+  }
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='webhooks'&&p[2]&&p[3]==='replay')return financeWrite(req,a,'finance.webhook.replay',{id:p[2]},()=>paid.replayWebhook(a,p[2]));
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='costs'&&p[2]&&p[3]==='verify'){
+    const input=await body(req);return financeWrite(req,a,'finance.cost.verify',{id:p[2],input},()=>finance.verifyCost(a,p[2],input.decision));
+  }
+  if(method==='POST'&&path==='finance/policies'){const input=await body(req);return financeWrite(req,a,'finance.policy',input,()=>finance.createPolicy(a,input),201);}
+  if(method==='POST'&&path==='finance/statements'){const input=await body(req);return financeWrite(req,a,'finance.statement',input,()=>finance.prepareStatement(a,input),201);}
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='statements'&&p[2]&&p[3]==='approve')return financeWrite(req,a,'finance.statement.approve',{id:p[2]},()=>finance.approveStatement(a,p[2]));
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='statements'&&p[2]&&p[3]==='record-transfer'){
+    const input=await body(req);return financeWrite(req,a,'finance.statement.transfer',{id:p[2],input},()=>finance.recordSettlementTransfer(a,p[2],input.paymentRef));
+  }
+  if(method==='POST'&&path==='finance/creator-allocations'){const input=await body(req);return financeWrite(req,a,'finance.creator',input,()=>finance.allocateCreator(a,input),201);}
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='creator-allocations'&&p[2]&&p[3]==='approve')return financeWrite(req,a,'finance.creator.approve',{id:p[2]},()=>finance.approveCreatorAllocation(a,p[2]));
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='creator-allocations'&&p[2]&&p[3]==='record-payment'){
+    const input=await body(req);return financeWrite(req,a,'finance.creator.payment',{id:p[2],input},()=>finance.recordCreatorPayment(a,p[2],input.paymentRef));
+  }
   if(appMode()==='preview'&&!(portalLogout&&pricing.digitalPocEnabled())) {
     if(method!=='GET')throw new HttpError(403,'PREVIEW_READ_ONLY');
     throw new HttpError(404,'PREVIEW_ONLY');

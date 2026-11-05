@@ -21,4 +21,4 @@ COPY --from=build /app/scripts ./scripts
 COPY --from=build /app/sql ./sql
 COPY --from=build /app/package.json ./package.json
 EXPOSE 3000
-CMD ["sh", "-c", "node_modules/.bin/tsx scripts/migrate.ts && exec node server.js"]
+CMD ["sh", "-c", "node_modules/.bin/tsx scripts/migrate.ts && exec node scripts/start.mjs"]

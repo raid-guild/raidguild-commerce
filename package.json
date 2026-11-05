@@ -12,6 +12,8 @@
     "db:seed": "tsx scripts/seed.ts",
     "db:seed:preview": "tsx scripts/seed-preview.ts",
     "worker": "tsx scripts/worker.ts",
+    "finance:role": "tsx scripts/finance-role.ts",
+    "finance:agent": "tsx scripts/finance-agent.ts",
     "test": "tsx scripts/prepare-test-db.ts && vitest run",
     "test:e2e": "playwright test"
   },
