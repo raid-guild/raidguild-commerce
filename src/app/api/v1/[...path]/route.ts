@@ -94,7 +94,17 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='GET'&&p[0]==='digital'&&p[1]==='grants'&&p[2]&&p[3]==='download') return pricing.download(a,p[2]);
   if(method==='GET'&&p[0]==='digital'&&p[1]==='paid-grants'&&p[2]&&p[3]==='download')return paid.paidDownload(a,p[2],paidAccess(req));
   if(method==='GET'&&path==='finance/overview')return json(finance.financeOverview(a));
-  if(method==='GET'&&path==='finance/events.csv')return new Response(finance.financeCsv(a),{headers:{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="commerce-events.csv"','Cache-Control':'no-store'}});
+  if(method==='GET'&&path.startsWith('finance/')){
+    const exports:Record<string,()=>string>={
+      'finance/events.csv':()=>finance.financeCsv(a),
+      'finance/costs.csv':()=>finance.financeCostsCsv(a),
+      'finance/exceptions.csv':()=>finance.financeExceptionsCsv(a),
+      'finance/policies.csv':()=>finance.financePoliciesCsv(a),
+      'finance/statements.csv':()=>finance.financeStatementsCsv(a),
+    };
+    const generate=exports[path];
+    if(generate)return new Response(generate(),{headers:{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="commerce-${path.slice('finance/'.length)}"`,'Cache-Control':'no-store'}});
+  }
   if(method==='POST'&&path==='finance/costs'){const input=await body(req);return financeWrite(req,a,'finance.cost',input,()=>finance.enterCost(a,input),201);}
   if(method==='POST'&&p[0]==='finance'&&p[1]==='checkouts'&&p[2]&&p[3]==='reconcile'){
     finance.requireFinancePreparer(a);return json(await paid.reconcileCheckout(p[2]));

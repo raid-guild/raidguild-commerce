@@ -205,15 +205,57 @@ export function recordCreatorPayment(a:Actor,allocationId:string,paymentRef:stri
     sql.query("UPDATE creator_allocations SET status='paid',payment_ref=?2 WHERE id=?1",[allocationId,ref]);return {id:allocationId,status:'paid'};
   });
 }
+function csv(cols:string[],rows:Record<string,unknown>[]):string{
+  const quote=(value:unknown)=>{
+    const raw=String(value??'');
+    // Spreadsheet applications may ignore leading whitespace and controls before a formula.
+    const safe=typeof value==='number'||!(/^[\u0000-\u0020\uFEFF]*[=+\-@]/u.test(raw))?raw:`'${raw}`;
+    return `"${safe.replaceAll('"','""')}"`;
+  };
+  return [cols.join(','),...rows.map(row=>cols.map(col=>quote(row[col])).join(','))].join('\r\n')+'\r\n';
+}
+function requireOdyssyFinance(a:Actor){anyFinance(a);if(!odyssyFinance(a))throw new HttpError(403,'FINANCE_ROLE_REQUIRED');}
+
 export function financeCsv(a:Actor){
   anyFinance(a);
-  const quote=(v:unknown)=>{const raw=String(v??'').replace(/[\r\n\t]/g,' ');const safe=/^[=+\-@]/.test(raw)?`'${raw}`:raw;return `"${safe.replaceAll('"','""')}"`};
   if(!odyssyFinance(a)){
-    const cols=['statement_id','period_start','period_end','status','net_sales_minor','product_sales_minor','product_refunds_minor','buyer_shipping_collected_minor','fee_base_minor','verified_costs_minor','admin_fee_minor','reserve_minor','payable_minor','payment_ref'];
-    const rows=db().query("SELECT id,period_start,period_end,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end,id").rows.map(row=>({statement_id:row.id,period_start:row.period_start,period_end:row.period_end,status:row.status,net_sales_minor:row.snapshot.totals.netSalesMinor,product_sales_minor:row.snapshot.totals.productSalesMinor,product_refunds_minor:row.snapshot.totals.productRefundsMinor,buyer_shipping_collected_minor:row.snapshot.totals.buyerShippingCollectedMinor,fee_base_minor:row.snapshot.totals.feeBaseMinor,verified_costs_minor:row.snapshot.totals.verifiedCostsMinor,admin_fee_minor:row.snapshot.totals.adminFeeMinor,reserve_minor:row.snapshot.totals.reserveMinor,payable_minor:row.snapshot.totals.payableMinor,payment_ref:row.payment_ref}));
-    return [cols.join(','),...rows.map(row=>cols.map(c=>quote((row as Record<string,unknown>)[c])).join(','))].join('\r\n')+'\r\n';
+    const cols=['statement_id','period_start','period_end','status','net_sales_minor','product_sales_minor','product_refunds_minor','buyer_shipping_collected_minor','fee_base_minor','verified_costs_minor','admin_fee_minor','reserve_minor','payable_minor','payment_ref','currency'];
+    const rows=db().query("SELECT id,period_start,period_end,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end,id").rows.map(row=>({statement_id:row.id,period_start:row.period_start,period_end:row.period_end,status:row.status,net_sales_minor:row.snapshot.totals.netSalesMinor,product_sales_minor:row.snapshot.totals.productSalesMinor,product_refunds_minor:row.snapshot.totals.productRefundsMinor,buyer_shipping_collected_minor:row.snapshot.totals.buyerShippingCollectedMinor,fee_base_minor:row.snapshot.totals.feeBaseMinor,verified_costs_minor:row.snapshot.totals.verifiedCostsMinor,admin_fee_minor:row.snapshot.totals.adminFeeMinor,reserve_minor:row.snapshot.totals.reserveMinor,payable_minor:row.snapshot.totals.payableMinor,payment_ref:row.payment_ref,currency:'USD'}));
+    return csv(cols,rows);
   }
   const rows=db().query("SELECT e.id,e.checkout_id,e.kind,e.amount_minor,e.currency,e.source,e.source_key,e.created_at,COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id ORDER BY e.created_at,e.id").rows;
   const cols=['id','checkout_id','kind','amount_minor','currency','source','source_key','created_at','checkout_mode'];
-  return [cols.join(','),...rows.map(row=>cols.map(c=>quote(row[c])).join(','))].join('\r\n')+'\r\n';
+  return csv(cols,rows);
+}
+
+export function financeCostsCsv(a:Actor){
+  requireOdyssyFinance(a);
+  const cols=['id','checkout_id','checkout_mode','category','amount_minor','currency','status','evidence_ref','entered_by','verified_by','effective_on','created_at','verified_at'];
+  const rows=db().query("SELECT x.id,x.checkout_id,COALESCE(c.checkout_mode,'unknown') checkout_mode,x.category,x.amount_minor,x.currency,x.status,x.evidence_ref,x.entered_by,x.verified_by,x.effective_on,x.created_at,x.verified_at FROM commerce_costs x LEFT JOIN checkout_attempts c ON c.id=x.checkout_id ORDER BY x.created_at,x.id").rows;
+  return csv(cols,rows);
+}
+
+export function financeExceptionsCsv(a:Actor){
+  requireOdyssyFinance(a);
+  const cols=['code','checkout_id','webhook_id'];
+  const rows=financeExceptions().sort((left,right)=>cols.map(col=>String(left[col]??'')).join('\0').localeCompare(cols.map(col=>String(right[col]??'')).join('\0')));
+  return csv(cols,rows);
+}
+
+export function financePoliciesCsv(a:Actor){
+  requireOdyssyFinance(a);
+  const cols=['id','effective_from','fee_bps','minimum_fee_minor','currency','fee_mode','fee_basis','reserve_bps','approved_by','evidence_ref','created_at'];
+  const rows=db().query('SELECT id,effective_from,fee_bps,minimum_fee_minor,fee_mode,fee_basis,reserve_bps,approved_by,evidence_ref,created_at FROM settlement_policies ORDER BY effective_from,id').rows;
+  return csv(cols,rows.map(row=>({...row,currency:'USD'})));
+}
+
+export function financeStatementsCsv(a:Actor){
+  anyFinance(a);
+  const odyssy=odyssyFinance(a);
+  const cols=['id','period_start','period_end','version','status','net_sales_minor','product_sales_minor','product_refunds_minor','buyer_shipping_collected_minor','fee_base_minor','verified_costs_minor','admin_fee_minor','reserve_minor','payable_minor','currency','payment_ref',...(odyssy?['policy_id','prepared_by','approved_by','approved_at','paid_at','created_at']:[])];
+  const rows=db().query(odyssy?'SELECT id,period_start,period_end,version,status,snapshot,payment_ref,policy_id,prepared_by,approved_by,approved_at,paid_at,created_at FROM settlement_statements ORDER BY period_end,version,id':"SELECT id,period_start,period_end,version,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end,version,id").rows.map(row=>{
+    const totals=row.snapshot?.totals??{};
+    return {id:row.id,period_start:row.period_start,period_end:row.period_end,version:row.version,status:row.status,net_sales_minor:totals.netSalesMinor,product_sales_minor:totals.productSalesMinor,product_refunds_minor:totals.productRefundsMinor,buyer_shipping_collected_minor:totals.buyerShippingCollectedMinor,fee_base_minor:totals.feeBaseMinor,verified_costs_minor:totals.verifiedCostsMinor,admin_fee_minor:totals.adminFeeMinor,reserve_minor:totals.reserveMinor,payable_minor:totals.payableMinor,currency:'USD',payment_ref:row.payment_ref,...(odyssy?{policy_id:row.policy_id,prepared_by:row.prepared_by,approved_by:row.approved_by,approved_at:row.approved_at,paid_at:row.paid_at,created_at:row.created_at}:{})};
+  });
+  return csv(cols,rows);
 }
