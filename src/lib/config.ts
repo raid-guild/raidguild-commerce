@@ -1,4 +1,5 @@
 import { HttpError } from './security';
+import { freeClaimReady, trustedPortalLaunchUrl } from './pricing';
 
 export type AppMode = 'demo' | 'preview';
 export type CatalogProvider = 'local' | 'shopify';
@@ -21,5 +22,5 @@ export function assertPreviewReadOnly(): void {
 }
 
 export function publicConfig() {
-  return { mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: false, submissionsEnabled: appMode() === 'demo' };
+  return { mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: false, submissionsEnabled: appMode() === 'demo', digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true' && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
 }

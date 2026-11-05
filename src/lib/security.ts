@@ -9,7 +9,7 @@ export const canonicalHash = (value: unknown) => hash(JSON.stringify(value));
 export const cookieName = 'rg_commerce_session';
 export const guestCookieName = 'rg_commerce_guest';
 export const anonymousCookieName = 'rg_commerce_anonymous';
-export type Actor = { key: string; userId?: string; roles: string[]; scopes: string[]; creatorId?: string; kind: 'guest'|'user'|'agent' };
+export type Actor = { key: string; userId?: string; roles: string[]; scopes: string[]; creatorId?: string; kind: 'guest'|'user'|'agent'; portalAuthenticated?: boolean; portalMember?: boolean };
 export function assertDemo(): void {
   if (process.env.APP_MODE !== 'demo' || process.env.ENABLE_DEMO_PERSONAS !== 'true') throw new HttpError(404, 'DEMO_DISABLED');
   if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DEMO_PERSONAS === 'true') throw new HttpError(503, 'UNSAFE_DEMO_CONFIGURATION');
@@ -41,8 +41,8 @@ export async function actor(req: Request): Promise<Actor> {
   }
   const session = getCookie(req,cookieName);
   if (session) {
-    const r = db().query("SELECT s.user_id,s.portal_creator_until,ra.role,ra.source,EXISTS(SELECT 1 FROM external_identities ei WHERE ei.user_id=s.user_id) linked FROM sessions s LEFT JOIN role_assignments ra ON ra.user_id=s.user_id WHERE s.token_hash=?1 AND s.expires_at>CURRENT_TIMESTAMP AND s.revoked_at IS NULL",[hash(session)]);
-    if (r.rowCount) { const roles:string[]=r.rows.filter(row=>row.role && (row.role!=='creator'||row.source==='local'||!row.linked)).map(row=>row.role); if(r.rows[0].portal_creator_until && new Date(r.rows[0].portal_creator_until.replace(' ','T')+'Z').getTime()>Date.now() && !roles.includes('creator')) roles.push('creator'); return { key:`user:${r.rows[0].user_id}`, userId:r.rows[0].user_id, roles, scopes:[], kind:'user' }; }
+    const r = db().query("SELECT s.user_id,s.portal_creator_until,s.portal_authenticated_until,s.portal_member_until,ra.role,ra.source,EXISTS(SELECT 1 FROM external_identities ei WHERE ei.user_id=s.user_id) linked FROM sessions s LEFT JOIN role_assignments ra ON ra.user_id=s.user_id WHERE s.token_hash=?1 AND s.expires_at>CURRENT_TIMESTAMP AND s.revoked_at IS NULL",[hash(session)]);
+    if (r.rowCount) { const roles:string[]=r.rows.filter(row=>row.role && (row.role!=='creator'||row.source==='local'||!row.linked)).map(row=>row.role); const fresh=(value:unknown)=>typeof value==='string'&&new Date(value.replace(' ','T')+'Z').getTime()>Date.now(); if(fresh(r.rows[0].portal_creator_until)&&!roles.includes('creator')) roles.push('creator'); return { key:`user:${r.rows[0].user_id}`, userId:r.rows[0].user_id, roles, scopes:[], kind:'user',portalAuthenticated:fresh(r.rows[0].portal_authenticated_until),portalMember:fresh(r.rows[0].portal_member_until) }; }
   }
   const anonymous=anonymousToken(req);
   return { key:anonymous?`guest:${hash(anonymous)}`:'guest:uninitialized', roles:[], scopes:[], kind:'guest' };
@@ -54,9 +54,9 @@ export function requireScope(a: Actor, scope: string): void { if (a.kind!=='agen
 export function sessionCookie(raw: string): string { return `${cookieName}=${raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${process.env.APP_ORIGIN?.startsWith('https:')?'; Secure':''}`; }
 export function guestCookie(raw: string): string { return `${guestCookieName}=${raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${process.env.APP_ORIGIN?.startsWith('https:')?'; Secure':''}`; }
 
-export function createSession(sql: Sql, userId: string, portalCreator=false): string {
+export function createSession(sql: Sql, userId: string, portalCreator=false, portalAuthenticated=false, portalMember=false): string {
   const raw = token();
-  sql.query("INSERT INTO sessions(token_hash,user_id,expires_at,portal_creator_until) VALUES(?1,?2,datetime(CURRENT_TIMESTAMP,'+7 days'),CASE WHEN ?3 THEN datetime(CURRENT_TIMESTAMP,'+1 hour') ELSE NULL END)",[hash(raw),userId,portalCreator]);
+  sql.query("INSERT INTO sessions(token_hash,user_id,expires_at,portal_creator_until,portal_authenticated_until,portal_member_until) VALUES(?1,?2,datetime(CURRENT_TIMESTAMP,'+7 days'),CASE WHEN ?3 THEN datetime(CURRENT_TIMESTAMP,'+1 hour') ELSE NULL END,CASE WHEN ?4 THEN datetime(CURRENT_TIMESTAMP,'+1 hour') ELSE NULL END,CASE WHEN ?5 THEN datetime(CURRENT_TIMESTAMP,'+1 hour') ELSE NULL END)",[hash(raw),userId,portalCreator,portalAuthenticated,portalMember]);
   return raw;
 }
 export async function consumePortalLaunch(raw: string,currentUserId?:string): Promise<string> {
@@ -85,6 +85,8 @@ export async function consumePortalLaunch(raw: string,currentUserId?:string): Pr
     const allowed = (process.env.PORTAL_CREATOR_ROLES||'creator,member').split(',');
     const portalCreator = Array.isArray(payload.roles) && payload.roles.some(role=>typeof role==='string' && allowed.includes(role));
     sql.query('INSERT INTO audit_events(id,actor_key,action,resource_id) VALUES(?1,?2,?3,?4)',[id('evt'),`portal:${portalId}`,'portal.launch',userId]);
-    return createSession(sql,userId,portalCreator);
+    const memberRoles=(process.env.PORTAL_MEMBER_ROLES||'member').split(',').map(x=>x.trim()).filter(Boolean);
+    const portalMember=Array.isArray(payload.roles)&&payload.roles.some(role=>typeof role==='string'&&memberRoles.includes(role));
+    return createSession(sql,userId,portalCreator,true,portalMember);
   });
 }

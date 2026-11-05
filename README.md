@@ -2,7 +2,9 @@
 
 An independent RaidGuild Portal commerce module. The Louchi storefront and public API can preview the Shopify catalog; a local demo also exercises creator submissions, manager approval, mock publication, guest purchases and digital entitlements. Shopify remains the source of product price and availability when `CATALOG_PROVIDER=shopify`.
 
-The hosted preview is **read only**. It cannot place orders, charge cards, publish products or run the demo worker. The Printful polo is still a placeholder and no Shopify products are published.
+The hosted preview shows Shopify catalog products and, when configured, lets Portal users claim a free Field Guide PDF. It cannot place paid orders, charge cards, publish products or run the demo worker. Some products remain proof-of-concept designs awaiting supplier and shipping validation.
+
+An optional preview POC adds a Field Guide PDF with a $5 suggested contribution and a Portal-authenticated $0 claim. It also computes 2.5% Portal and up-to-25% Guild member quotes from verified variant costs. Paid checkout is still disabled. See [pricing and PDF setup](docs/IMPLEMENTATION.md#pricing-and-field-guide-pdf-poc).
 
 ## Run locally
 

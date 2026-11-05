@@ -4,6 +4,7 @@ import { actor, anonymousCookie, anonymousToken, assertDemo, createSession, gues
 import * as d from '@/lib/domain';
 import { appMode, assertPreviewReadOnly, catalogProvider, publicConfig } from '@/lib/config';
 import { shopifyCatalog, shopifyProduct } from '@/lib/shopify';
+import * as pricing from '@/lib/pricing';
 
 export const runtime='nodejs';
 type Ctx={params:Promise<{path:string[]}>};
@@ -27,18 +28,41 @@ function filteredCatalog<T extends CatalogItem>(items:T[],url:string):T[]{
 }
 async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const p=(await ctx.params).path, method=req.method;
-  if(method!=='GET') assertPreviewReadOnly();
+  const path=p.join('/');
+  const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims'].includes(path);
+  const portalLogout=method==='POST'&&path==='session/logout';
+  if(method!=='GET'&&!(pricing.digitalPocEnabled()&&(pricingMutation||portalLogout))) assertPreviewReadOnly();
   if(method==='GET'&&p.join('/')==='config') return json(publicConfig());
-  if(method==='GET'&&p.join('/')==='catalog/products') return json({items:filteredCatalog(catalogProvider()==='shopify'?await shopifyCatalog():d.catalog() as CatalogItem[],req.url)});
+  if(method==='GET'&&p.join('/')==='catalog/products') {
+    let items:CatalogItem[]=[];
+    let degraded:null|{shopifyUnavailable:true;message:string}=null;
+    if(catalogProvider()==='shopify'){
+      try{items=await shopifyCatalog()}catch(e){if(!pricing.digitalPocEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
+    }else items=d.catalog() as CatalogItem[];
+    if(pricing.digitalPocEnabled())items.push(pricing.fieldGuideProduct());
+    return json({items:filteredCatalog(items,req.url),degraded});
+  }
   if(method==='GET'&&p[0]==='catalog'&&p[1]==='products'&&p[2]) {
     const identifier=p[2]==='gid:'&&p[3]==='shopify'?`gid://${p.slice(3).join('/')}`:p.slice(2).join('/');
+    if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier))return json(pricing.fieldGuideProduct());
     return json(catalogProvider()==='shopify'?await shopifyProduct(identifier):d.product(identifier));
   }
-  if(appMode()==='preview') throw new HttpError(404,'PREVIEW_ONLY');
+  if(appMode()==='preview'&&!pricing.digitalPocEnabled()) throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);
   if(method!=='GET') browserMutation(req);
-  if(method==='GET'&&p.join('/')==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
+  if(method==='GET'&&path==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes,portalAuthenticated:!!a.portalAuthenticated,portalMember:!!a.portalMember},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
   if(method!=='GET'&&a.kind==='guest'&&!anonymousToken(req)) throw new HttpError(401,'ANONYMOUS_SESSION_REQUIRED');
+  if(method==='POST'&&path==='pricing/quotes') return json(await pricing.createQuote(a,await body(req)),201);
+  if(method==='POST'&&path==='digital/free-claims') {
+    const input=await body(req); if(typeof input.quoteId!=='string')throw new HttpError(422,'QUOTE_ID_REQUIRED');
+    return json(pricing.freeClaim(a,input.quoteId),201);
+  }
+  if(method==='GET'&&path==='digital/library') return json({items:pricing.digitalLibrary(a)});
+  if(method==='GET'&&p[0]==='digital'&&p[1]==='grants'&&p[2]&&p[3]==='download') return pricing.download(a,p[2]);
+  if(appMode()==='preview'&&!(portalLogout&&pricing.digitalPocEnabled())) {
+    if(method!=='GET')throw new HttpError(403,'PREVIEW_READ_ONLY');
+    throw new HttpError(404,'PREVIEW_ONLY');
+  }
   if(method==='POST'&&p.join('/')==='demo/session') {
     assertDemo(); const {persona}=await body(req);
     if(!['creator','other_creator','manager','buyer'].includes(persona)) throw new HttpError(422,'UNKNOWN_PERSONA');
