@@ -1,0 +1,101 @@
+import {afterAll,beforeAll,describe,expect,it,vi} from 'vitest';
+import {db} from '../src/lib/db';
+import {hash, type Actor} from '../src/lib/security';
+import * as creator from '../src/lib/creator';
+
+const owner:Actor={key:'user:creator_flow_owner',userId:'creator_flow_owner',roles:['creator'],scopes:[],kind:'user',portalAuthenticated:true,portalMember:true};
+const manager:Actor={key:'user:creator_flow_manager',userId:'creator_flow_manager',roles:['manager'],scopes:[],kind:'user',portalAuthenticated:true,portalMember:true};
+const outsider:Actor={key:'user:creator_flow_outsider',userId:'creator_flow_outsider',roles:[],scopes:[],kind:'user',portalAuthenticated:true,portalMember:true};
+const terms='Creator grants the store permission to sell approved products. Creator and RaidGuild split the agreed net proceeds 90/10 after documented costs and fees. A product schedule must be finalized before publication.'.repeat(2);
+const termsHash=hash(terms);
+const agreementId='terms_creator_flow_test';
+const approvedReview=(bodyHash:string)=>({expectedRevision:1,expectedHash:bodyHash,decision:'approve' as const,reason:'Schedule and rights confirmed',scheduleVerified:true as const,rightsVerified:true as const,costsVerified:true as const,shippingVerified:true as const,evidenceRef:'signed-review-77'});
+const body=()=>({title:'Guild hoodie',description:'A black hoodie with front and back Guild artwork.',attribution:'Guild artist',provider:'printful' as const,providerRef:'template-77',providerUrl:'https://www.printful.com/dashboard/product-templates/77',previews:['https://example.com/front.png'],variants:[{key:'xl',label:'XL',supplierRef:'sku-xl',priceMinor:7000,estimatedCostMinor:3500}],costEvidenceRef:'printful-cost-77',shippingEvidenceRef:'printful-shipping-77',shippingAssumptions:'Buyer pays verified shipping.',rightsNotes:'Creator owns the original artwork and grants approved merchandise rights.',schedule:{creatorParty:'Guild artist',raidGuildParty:'RaidGuild MiDAO',odyssyParty:'Odyssy LLC',effectiveDate:'2026-11-05',creatorBps:9000 as const,raidGuildBps:1000 as const,teamShares:[{recipient:'Guild artist',shareBps:10000}],basis:'net_after_attributable_costs_and_odyssy_fee' as const,costFeeEvidenceRef:'approved-costs-77',payoutTerms:'Monthly by bank after minimum $25.',lossReserveTerms:'Losses and reserves settled before net allocation.',disputeLegalTerms:'Signed product schedule governs dispute and jurisdiction.',signedEvidenceRef:'signed-product-schedule-77'}});
+beforeAll(()=>{
+ vi.stubEnv('APP_MODE','preview');vi.stubEnv('ENABLE_CREATOR_SUBMISSIONS','true');vi.stubEnv('SHOPIFY_STORE_DOMAIN','test-shop.myshopify.com');vi.stubEnv('SHOPIFY_ADMIN_ACCESS_TOKEN','test-admin-token');vi.stubEnv('SHOPIFY_STOREFRONT_PRIVATE_TOKEN','test-storefront-token');
+ for(const user of [owner,manager,outsider])db().query('INSERT OR IGNORE INTO users(id,display_name) VALUES(?1,?2)',[user.userId,user.userId]);
+ db().query("INSERT INTO creator_agreement_versions(id,version,title,terms,terms_hash,status,approval_ref) VALUES(?1,'test-v1','Creator terms',?2,?3,'active','test-approval')",[agreementId,terms,termsHash]);
+});
+afterAll(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();db().end()});
+
+describe('production creator workflow',()=>{
+ it('keeps drafts private and blocks submission until a human accepts the active agreement',()=>{
+  const draft=creator.create(owner,body());
+  expect(draft.status).toBe('draft');
+  expect(()=>db().query('UPDATE creator_revisions SET body=?1 WHERE submission_id=?2 AND revision=1',[body(),draft.id])).toThrow(/immutable/);
+  expect(()=>db().query('UPDATE creator_agreement_versions SET terms=?1 WHERE id=?2',['different',agreementId])).toThrow(/immutable/);
+  expect(()=>creator.detail(outsider,draft.id)).toThrowError(/NOT_FOUND/);
+  expect(()=>creator.detail(manager,draft.id)).toThrowError(/NOT_FOUND/);
+  expect(()=>creator.submit(owner,draft.id,{expectedRevision:1,expectedHash:draft.body_hash})).toThrowError(/CREATOR_AGREEMENT_ACCEPTANCE_REQUIRED/);
+  expect(()=>creator.acceptAgreement({...owner,kind:'agent'}, {agreementId,termsHash,accepted:true})).toThrowError(/HUMAN_REQUIRED/);
+  creator.acceptAgreement(owner,{agreementId,termsHash,accepted:true});
+  const submitted=creator.submit(owner,draft.id,{expectedRevision:1,expectedHash:draft.body_hash});
+  expect(submitted.status).toBe('submitted');
+  expect(creator.queue(manager).some(row=>row.id===draft.id)).toBe(true);
+ });
+ it('enforces revision/hash, human manager, self-review, and compensation evidence',()=>{
+  expect(()=>creator.create(owner,{...body(),schedule:{...body().schedule,teamShares:[{recipient:'Guild artist',shareBps:9000}]}})).toThrowError(/INVALID_CREATOR_SUBMISSION/);
+  const noPreview=creator.create(owner,{...body(),previews:[]});expect(()=>creator.submit(owner,noPreview.id,{expectedRevision:1,expectedHash:noPreview.body_hash})).toThrowError(/CREATOR_PREVIEW_REQUIRED/);
+  const first=creator.create(owner,body());
+  expect(()=>creator.review(owner,first.id,{expectedRevision:1,expectedHash:first.body_hash,decision:'approve',reason:'I approved this'})).toThrowError(/MANAGER_REQUIRED/);
+  expect(()=>creator.submit(owner,first.id,{expectedRevision:1,expectedHash:'0'.repeat(64)})).toThrowError(/STALE_REVISION/);
+  const submitted=creator.submit(owner,first.id,{expectedRevision:1,expectedHash:first.body_hash});
+  expect(()=>creator.review({...manager,portalMember:false},first.id,{expectedRevision:1,expectedHash:submitted.body_hash,decision:'approve',reason:'Evidence verified'})).toThrowError(/FRESH_PORTAL_MEMBER_REQUIRED/);
+  expect(()=>creator.review(manager,first.id,{expectedRevision:1,expectedHash:submitted.body_hash,decision:'approve',reason:'Incomplete review'})).toThrowError(/PRODUCT_SCHEDULE_OR_REVIEW_EVIDENCE_REQUIRED/);
+  const approved=creator.review(manager,first.id,approvedReview(submitted.body_hash));
+  expect(approved.approved_revision).toBe(1);
+  const edited=creator.edit(owner,first.id,{expectedRevision:1,body:{...body(),title:'Guild hoodie updated'}});
+  expect(edited.status).toBe('draft');expect(edited.approved_revision).toBeNull();expect(edited.current_revision).toBe(2);
+  expect(()=>creator.registerBinding(manager,first.id,{expectedRevision:1,expectedHash:first.body_hash,shopifyProductId:'gid://shopify/Product/101',variantMap:{xl:'gid://shopify/ProductVariant/201'}})).toThrowError(/STALE_APPROVAL/);
+ });
+ it('requires an eligible owner and scoped agent before submitting',()=>{
+  const draft=creator.create(owner,body());
+  const agent:Actor={key:'agent:test',userId:owner.userId,creatorId:owner.userId,roles:[],scopes:['submissions:write:own'],kind:'agent'};
+  expect(()=>creator.submit(agent,draft.id,{expectedRevision:1,expectedHash:draft.body_hash})).toThrowError(/FRESH_PORTAL_MEMBER_REQUIRED/);
+  db().query("INSERT INTO sessions(token_hash,user_id,expires_at,portal_authenticated_until,portal_member_until) VALUES(?1,?2,datetime(CURRENT_TIMESTAMP,'+1 day'),datetime(CURRENT_TIMESTAMP,'+1 hour'),datetime(CURRENT_TIMESTAMP,'+1 hour'))",['creator-flow-session',owner.userId]);
+  expect(()=>creator.submit(agent,draft.id,{expectedRevision:1,expectedHash:draft.body_hash})).toThrowError(/SCOPE_REQUIRED/);
+  expect(creator.submit({...agent,scopes:['submissions:write:own','submissions:submit']},draft.id,{expectedRevision:1,expectedHash:draft.body_hash}).status).toBe('submitted');
+ });
+ it('registers a hidden candidate and publishes only after exact Admin and Storefront readback',async()=>{
+  const draft=creator.create(owner,body());const submitted=creator.submit(owner,draft.id,{expectedRevision:1,expectedHash:draft.body_hash});
+  const approved=creator.review(manager,draft.id,approvedReview(submitted.body_hash));
+  const productId='gid://shopify/Product/701',variantId='gid://shopify/ProductVariant/801';
+  const binding=creator.registerBinding(manager,draft.id,{expectedRevision:1,expectedHash:approved.body_hash,shopifyProductId:productId,variantMap:{xl:variantId}});
+  expect(await creator.catalogVisible(productId)).toBe(false);
+  const mockShopify=(adminPrice:string,variantTitle='XL',imageUrl='https://cdn.shopify.com/front.png',description=body().description)=>vi.stubGlobal('fetch',vi.fn(async(url:string)=>({ok:true,json:async()=>({data:url.includes('/admin/api/')?{node:{id:productId,status:'ACTIVE',title:'Guild hoodie',variants:{pageInfo:{hasNextPage:false},nodes:[{id:variantId,title:variantTitle,price:adminPrice,inventoryItem:{requiresShipping:true}}]}}}:{node:{id:productId,handle:'guild-hoodie',title:'Guild hoodie',description,productType:'Shirts',featuredImage:{url:'https://cdn.shopify.com/front.png'},images:{edges:[{node:{url:imageUrl,altText:'Front art',width:800,height:800}}]},metafields:[],variants:{pageInfo:{hasNextPage:false,endCursor:null},edges:[{node:{id:variantId,title:variantTitle,availableForSale:true,price:{amount:'70.00',currencyCode:'USD'}}}]}}}})})));
+  mockShopify('69.00');
+  const mismatch=await creator.bindingPreview(manager,binding.id);
+  await expect(creator.verifyBinding(manager,binding.id,'verify-mismatch',{expectedRevision:1,expectedHash:approved.body_hash,expectedSnapshotHash:mismatch.snapshotHash,artworkApproved:true,variantPresentationApproved:true,attestationEvidenceRef:'reviewed-gallery-77'})).rejects.toThrow(/SHOPIFY_BINDING_MISMATCH/);
+  expect(await creator.catalogVisible(productId)).toBe(false);
+  mockShopify('70.00','XL','https://cdn.shopify.com/front.png','Changed product description');
+  expect((await creator.bindingPreview(manager,binding.id)).mismatches).toContain('DESCRIPTION_MISMATCH');
+  mockShopify('70.00');
+  const observed=await creator.bindingPreview(manager,binding.id);
+  const proof={expectedRevision:1,expectedHash:approved.body_hash,expectedSnapshotHash:observed.snapshotHash,artworkApproved:true,variantPresentationApproved:true,attestationEvidenceRef:'reviewed-gallery-77'};
+  const verified=await creator.verifyBinding(manager,binding.id,'verify-success',proof);
+  expect(await creator.verifyBinding(manager,binding.id,'verify-success',proof)).toEqual(verified);
+  expect(verified.status).toBe('verified');expect(await creator.catalogVisible(productId)).toBe(true);
+  expect(creator.detail(owner,draft.id).published_revision).toBe(1);
+  mockShopify('71.00');expect(await creator.catalogVisible(productId)).toBe(false);await expect(creator.assertBoundProductCurrent(productId)).rejects.toThrow(/CREATOR_BINDING_NOT_CURRENT/);
+  mockShopify('70.00','Large');expect(await creator.catalogVisible(productId)).toBe(false);
+  mockShopify('70.00','XL','https://cdn.shopify.com/front.png','Changed product description');expect(await creator.catalogVisible(productId)).toBe(false);
+  mockShopify('70.00','XL','https://cdn.shopify.com/changed.png');expect(await creator.catalogVisible(productId)).toBe(false);
+  vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('Shopify unavailable')}));expect(await creator.catalogVisible(productId)).toBe(false);
+  mockShopify('70.00');expect(await creator.catalogVisible(productId)).toBe(true);
+  expect(creator.quarantineBinding(manager,binding.id,{reason:'Artwork rights need renewed review'}).status).toBe('revoked');
+  expect(await creator.catalogVisible(productId)).toBe(false);expect(creator.detail(owner,draft.id).published_revision).toBeNull();
+  expect(db().query("SELECT 1 FROM audit_events WHERE action='creator.binding.quarantine' AND resource_id=?1",[binding.id]).rowCount).toBe(1);
+ });
+ it('requires renewed acceptance and resubmission when the active agreement changes',()=>{
+  const draft=creator.create(owner,body());
+  const submitted=creator.submit(owner,draft.id,{expectedRevision:1,expectedHash:draft.body_hash});
+  const nextTerms=terms+' Revised product schedule clause.';
+  db().query("UPDATE creator_agreement_versions SET status='retired' WHERE id=?1",[agreementId]);
+  db().query("INSERT INTO creator_agreement_versions(id,version,title,terms,terms_hash,status,approval_ref) VALUES('terms_creator_flow_test_v2','test-v2','Revised creator terms',?1,?2,'active','test-approval-v2')",[nextTerms,hash(nextTerms)]);
+  expect(()=>creator.review(manager,draft.id,{expectedRevision:1,expectedHash:submitted.body_hash,decision:'approve',reason:'Evidence checked'})).toThrowError(/CREATOR_AGREEMENT_ACCEPTANCE_REQUIRED/);
+  creator.acceptAgreement(owner,{agreementId:'terms_creator_flow_test_v2',termsHash:hash(nextTerms),accepted:true});
+  expect(()=>creator.review(manager,draft.id,{expectedRevision:1,expectedHash:submitted.body_hash,decision:'approve',reason:'Evidence checked'})).toThrowError(/AGREEMENT_CHANGED/);
+  const edited=creator.edit(owner,draft.id,{expectedRevision:1,body:{...body(),title:'Guild hoodie v2'}});
+  expect(creator.submit(owner,draft.id,{expectedRevision:2,expectedHash:edited.body_hash}).status).toBe('submitted');
+ });
+});

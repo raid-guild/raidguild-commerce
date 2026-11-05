@@ -7,6 +7,7 @@ import { shopifyCatalog, shopifyProduct } from '@/lib/shopify';
 import * as pricing from '@/lib/pricing';
 import * as paid from '@/lib/paid-checkout';
 import * as finance from '@/lib/finance';
+import * as creator from '@/lib/creator';
 import { after } from 'next/server';
 
 export const runtime='nodejs';
@@ -36,14 +37,15 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const path=p.join('/');
   const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims','digital/paid-checkouts','physical/test-checkouts','digital/purchase-claims/request','digital/purchase-claims/redeem'].includes(path);
   const financeMutation=method==='POST'&&path.startsWith('finance/');
+  const creatorMutation=creator.creatorEnabled()&&p[0]==='creator'&&['POST','PATCH'].includes(method);
   const portalLogout=method==='POST'&&path==='session/logout';
-  if(method!=='GET'&&!(pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation)||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
+  if(method!=='GET'&&!(creatorMutation||pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation)||creator.creatorEnabled()&&portalLogout||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
   if(method==='GET'&&p.join('/')==='config') return json(publicConfig());
   if(method==='GET'&&p.join('/')==='catalog/products') {
     let items:CatalogItem[]=[];
     let degraded:null|{shopifyUnavailable:true;message:string}=null;
     if(catalogProvider()==='shopify'){
-      try{items=await shopifyCatalog()}catch(e){if(!pricing.digitalPocEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
+      try{const products=await shopifyCatalog();const visible=await Promise.all(products.map(item=>creator.catalogVisible(item.id)));items=products.filter((_,index)=>visible[index]);}catch(e){if(!pricing.digitalPocEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
     }else items=d.catalog() as CatalogItem[];
     if(pricing.digitalPocEnabled())items.push(pricing.fieldGuideProduct());
     return json({items:filteredCatalog(items,req.url),degraded});
@@ -51,13 +53,33 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='GET'&&p[0]==='catalog'&&p[1]==='products'&&p[2]) {
     const identifier=p[2]==='gid:'&&p[3]==='shopify'?`gid://${p.slice(3).join('/')}`:p.slice(2).join('/');
     if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier))return json(pricing.fieldGuideProduct());
-    return json(catalogProvider()==='shopify'?await shopifyProduct(identifier):d.product(identifier));
+    const product=catalogProvider()==='shopify'?await shopifyProduct(identifier):d.product(identifier);
+    if(catalogProvider()==='shopify'&&!await creator.catalogVisible(product.id))throw new HttpError(404,'NOT_FOUND');
+    return json(product);
   }
-  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true') throw new HttpError(404,'PREVIEW_ONLY');
+  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&!creator.creatorEnabled()) throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);
   if(method!=='GET') browserMutation(req);
   if(method==='GET'&&path==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes,portalAuthenticated:!!a.portalAuthenticated,portalMember:!!a.portalMember},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
   if(method!=='GET'&&a.kind==='guest'&&!anonymousToken(req)) throw new HttpError(401,'ANONYMOUS_SESSION_REQUIRED');
+  if(creator.creatorEnabled()&&p[0]==='creator'){
+    const input=method==='GET'?undefined:await body(req);
+    const page=new URL(req.url).searchParams;const limit=Number(page.get('limit')||50),offset=Number(page.get('offset')||0);
+    if(method==='GET'&&path==='creator/agreement')return json(creator.agreementFor(a));
+    if(method==='POST'&&path==='creator/agreement/accept'){const out=d.idem(a,'creator.agreement.accept',key(req),input,sql=>({status:201,data:creator.acceptAgreement(a,input,sql)}));return json(out.data,out.status);}
+    if(method==='GET'&&path==='creator/submissions')return json({items:creator.ownList(a,limit,offset)});
+    if(method==='POST'&&path==='creator/submissions'){const out=d.idem(a,'creator.create',key(req),input,sql=>({status:201,data:creator.create(a,input,sql)}));return json(out.data,out.status);}
+    if(method==='GET'&&p[1]==='submissions'&&p[2]&&!p[3])return json(creator.detail(a,p[2]));
+    if(method==='PATCH'&&p[1]==='submissions'&&p[2]&&!p[3]){const out=d.idem(a,'creator.edit',key(req),{id:p[2],input},sql=>({status:200,data:creator.edit(a,p[2],input,sql)}));return json(out.data,out.status);}
+    if(method==='POST'&&p[1]==='submissions'&&p[2]&&p[3]==='submit'){const out=d.idem(a,'creator.submit',key(req),{id:p[2],input},sql=>({status:200,data:creator.submit(a,p[2],input,sql)}));return json(out.data,out.status);}
+    if(method==='GET'&&path==='creator/manage/review')return json({items:creator.queue(a,limit,offset)});
+    if(method==='POST'&&p[1]==='submissions'&&p[2]&&p[3]==='review'){const out=d.idem(a,'creator.review',key(req),{id:p[2],input},sql=>({status:200,data:creator.review(a,p[2],input,sql)}));return json(out.data,out.status);}
+    if(method==='POST'&&p[1]==='submissions'&&p[2]&&p[3]==='bindings'){const out=d.idem(a,'creator.binding.register',key(req),{id:p[2],input},sql=>({status:201,data:creator.registerBinding(a,p[2],input,sql)}));return json(out.data,out.status);}
+    if(method==='GET'&&p[1]==='bindings'&&p[2]&&p[3]==='preview')return json(await creator.bindingPreview(a,p[2]));
+    if(method==='POST'&&p[1]==='bindings'&&p[2]&&p[3]==='verify')return json(await creator.verifyBinding(a,p[2],key(req),input));
+    if(method==='POST'&&p[1]==='bindings'&&p[2]&&p[3]==='quarantine'){const out=d.idem(a,'creator.binding.quarantine',key(req),{id:p[2],input},sql=>({status:200,data:creator.quarantineBinding(a,p[2],input,sql)}));return json(out.data,out.status);}
+    throw new HttpError(404,'NOT_FOUND');
+  }
   if(method==='POST'&&path==='pricing/quotes') return json(await pricing.createQuote(a,await body(req)),201);
   if(method==='POST'&&path==='digital/paid-checkouts') {
     const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');
@@ -132,7 +154,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='POST'&&p[0]==='finance'&&p[1]==='creator-allocations'&&p[2]&&p[3]==='record-payment'){
     const input=await body(req);return financeWrite(req,a,'finance.creator.payment',{id:p[2],input},()=>finance.recordCreatorPayment(a,p[2],input.paymentRef));
   }
-  if(appMode()==='preview'&&!(portalLogout&&pricing.digitalPocEnabled())) {
+  if(appMode()==='preview'&&!(portalLogout&&(pricing.digitalPocEnabled()||creator.creatorEnabled()))) {
     if(method!=='GET')throw new HttpError(403,'PREVIEW_READ_ONLY');
     throw new HttpError(404,'PREVIEW_ONLY');
   }

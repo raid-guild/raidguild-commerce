@@ -6,6 +6,7 @@ import { db, tx } from './db';
 import { type Actor, HttpError, id, requireUser } from './security';
 import { shopifyProduct, type ShopifyProduct } from './shopify';
 import { paidCheckoutReadiness, physicalTestCheckoutReadiness, physicalTestEvidence } from './config';
+import { assertBoundProductCurrent } from './creator';
 
 export const FIELD_GUIDE_ID = 'rg:digital:field-guide-pdf';
 export const FIELD_GUIDE_SLUG = 'raidguild-field-guide-pdf';
@@ -115,6 +116,7 @@ export async function createQuote(a:Actor,input:unknown) {
   }
   if(typeof body.variantId!=='string'||body.amountMinor!==undefined) throw new HttpError(422,'INVALID_QUOTE');
   const product:ShopifyProduct=await shopifyProduct(body.productId);
+  await assertBoundProductCurrent(product.id);
   if(product.body.type!=='physical') throw new HttpError(422,'UNSUPPORTED_PRODUCT');
   const variant=product.body.variants.find(v=>v.id===body.variantId);
   if(!variant||!variant.available||variant.currency!=='USD') throw new HttpError(422,'UNAVAILABLE_VARIANT');

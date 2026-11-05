@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export type Row = Record<string, any>;
 export type QueryResult = { rows: Row[]; rowCount: number };
 export type Sql = { query(statement: string, params?: unknown[]): QueryResult };
-const jsonColumns = new Set(['body', 'lines', 'payload', 'response', 'detail', 'scopes', 'snapshot', 'evidence', 'product_snapshot']);
+const jsonColumns = new Set(['body', 'lines', 'payload', 'response', 'detail', 'scopes', 'snapshot', 'evidence', 'product_snapshot', 'variant_map', 'review_checklist']);
 let connection: Database.Database | undefined;
 
 function location(): string {
@@ -89,9 +89,14 @@ export function migrate(): void {
       database.exec(readFileSync(fileURLToPath(new URL('../../sql/005_settlement_fee_basis.sql', import.meta.url)), 'utf8'));
       database.prepare('INSERT INTO schema_migrations(version) VALUES(5)').run();
     }
+    const sixth = database.prepare('SELECT 1 FROM schema_migrations WHERE version = 6').get();
+    if (!sixth) {
+      database.exec(readFileSync(fileURLToPath(new URL('../../sql/006_creator_workflow.sql', import.meta.url)), 'utf8'));
+      database.prepare('INSERT INTO schema_migrations(version) VALUES(6)').run();
+    }
   }).immediate();
 }
 
 export function healthySchema(): boolean {
-  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 5').get());
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 6').get());
 }

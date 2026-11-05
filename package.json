@@ -14,6 +14,9 @@
     "worker": "tsx scripts/worker.ts",
     "finance:role": "tsx scripts/finance-role.ts",
     "finance:agent": "tsx scripts/finance-agent.ts",
+    "creator:agreement": "tsx scripts/creator-agreement.ts",
+    "creator:manager": "tsx scripts/creator-manager-role.ts",
+    "creator:agent": "tsx scripts/creator-agent.ts",
     "test": "tsx scripts/prepare-test-db.ts && vitest run",
     "test:e2e": "playwright test"
   },

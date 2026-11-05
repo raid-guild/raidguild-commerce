@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { db, tx, type Sql } from './db';
 import { paidCheckoutReadiness, physicalTestCheckoutReadiness, physicalTestEvidence } from './config';
+import { assertBoundProductCurrent } from './creator';
 import { currentAsset, FIELD_GUIDE_ID } from './pricing';
 import { shopifyProduct } from './shopify';
 import { createPaidDraft, readDraftStatus, shopDomain, verifyDigitalVariant, verifyPhysicalVariant, verifyRecoverableDraft, type DraftStatus } from './shopify-admin';
@@ -38,6 +39,7 @@ async function beginCheckout(a:Actor,quoteId:string,email:string,physical:boolea
     const evidence=physicalTestEvidence(initial.product_id)!;
     if(initial.snapshot.provider!==evidence.provider||initial.snapshot.holdReference!==evidence.holdReference||initial.snapshot.shippingReference!==evidence.shippingReference)throw new HttpError(409,'PHYSICAL_EVIDENCE_CHANGED');
     const product=await shopifyProduct(initial.product_id);
+    await assertBoundProductCurrent(product.id);
     const variant=product.body.variants.find(v=>v.id===initial.variant_id);
     if(product.body.type!=='physical'||!variant?.available||variant.currency!=='USD'||variant.priceMinor!==initial.final_minor)throw new HttpError(409,'PHYSICAL_CATALOG_CHANGED');
     await verifyPhysicalVariant(variant.id,product.id,variant.priceMinor);
@@ -58,7 +60,7 @@ async function beginCheckout(a:Actor,quoteId:string,email:string,physical:boolea
   const {checkout,created}=outcome;
   if(checkout.status==='pending'&&checkout.invoice_url)return {id:checkout.id,status:'pending',checkoutUrl:checkout.invoice_url};
   if(!created||checkout.status!=='creating'||checkout.shopify_draft_id)throw new HttpError(409,'CHECKOUT_REVIEW_REQUIRED');
-  try{if(physical)await verifyPhysicalVariant(checkout.variant_id,checkout.product_id,checkout.amount_minor);else await verifyDigitalVariant(checkout.variant_id);}catch(e){db().query("UPDATE checkout_attempts SET status='needs_review',error_code=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='creating'",[checkout.id,e instanceof HttpError?e.code:'SHOPIFY_ADMIN_UNAVAILABLE']);throw e;}
+  try{if(physical){await assertBoundProductCurrent(checkout.product_id);await verifyPhysicalVariant(checkout.variant_id,checkout.product_id,checkout.amount_minor);}else await verifyDigitalVariant(checkout.variant_id);}catch(e){db().query("UPDATE checkout_attempts SET status='needs_review',error_code=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='creating'",[checkout.id,e instanceof HttpError?e.code:'SHOPIFY_ADMIN_UNAVAILABLE']);throw e;}
   // A second request during a lost Shopify response must never create a second payable draft.
   let draft:{id:string;invoiceUrl:string};
   try{draft=await createPaidDraft({checkoutId:checkout.id,variantId:checkout.variant_id,amountMinor:checkout.amount_minor,email:checkout.email,physical});}
@@ -75,7 +77,7 @@ export function checkoutStatus(a:Actor,checkoutId:string){
 export async function recoverCheckout(a:Actor,checkoutId:string,input:{action:'retry_predraft'|'bind_draft';draftId?:string}){
   if(a.kind!=='user'||!a.roles.includes('finance_preparer'))throw new HttpError(403,'FINANCE_ROLE_REQUIRED');
   const row=db().query('SELECT * FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
-  if(row?.product_kind==='physical'){const reasons=physicalTestCheckoutReadiness(row.product_id);if(reasons.length)throw new HttpError(503,reasons[0]);const evidence=physicalTestEvidence(row.product_id);if(!evidence||row.product_snapshot?.holdReference!==evidence.holdReference||row.product_snapshot?.shippingReference!==evidence.shippingReference)throw new HttpError(409,'PHYSICAL_EVIDENCE_CHANGED');}
+  if(row?.product_kind==='physical'){await assertBoundProductCurrent(row.product_id);const reasons=physicalTestCheckoutReadiness(row.product_id);if(reasons.length)throw new HttpError(503,reasons[0]);const evidence=physicalTestEvidence(row.product_id);if(!evidence||row.product_snapshot?.holdReference!==evidence.holdReference||row.product_snapshot?.shippingReference!==evidence.shippingReference)throw new HttpError(409,'PHYSICAL_EVIDENCE_CHANGED');}
   if(row?.shopify_draft_id&&(input.action==='retry_predraft'||input.action==='bind_draft'&&input.draftId===row.shopify_draft_id)){
     if(row.status==='pending'&&!row.invoice_url)return await reconcileCheckout(checkoutId);
     if(['pending','paid','refunded'].includes(row.status))return {id:checkoutId,status:row.status,...(row.invoice_url?{checkoutUrl:row.invoice_url}:{})};
