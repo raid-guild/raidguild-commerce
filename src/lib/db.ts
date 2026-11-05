@@ -84,9 +84,14 @@ export function migrate(): void {
       database.exec(readFileSync(fileURLToPath(new URL('../../sql/004_physical_test_checkout.sql', import.meta.url)), 'utf8'));
       database.prepare('INSERT INTO schema_migrations(version) VALUES(4)').run();
     }
+    const fifth = database.prepare('SELECT 1 FROM schema_migrations WHERE version = 5').get();
+    if (!fifth) {
+      database.exec(readFileSync(fileURLToPath(new URL('../../sql/005_settlement_fee_basis.sql', import.meta.url)), 'utf8'));
+      database.prepare('INSERT INTO schema_migrations(version) VALUES(5)').run();
+    }
   }).immediate();
 }
 
 export function healthySchema(): boolean {
-  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 4').get());
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 5').get());
 }

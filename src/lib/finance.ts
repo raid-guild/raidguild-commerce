@@ -2,6 +2,8 @@ import { db, tx, type Sql } from './db';
 import { type Actor, HttpError, id } from './security';
 
 type FinanceRole='finance_preparer'|'finance_approver'|'guild_finance'|'guild_finance_approver';
+export const LAUNCH_POLICY_PROPOSAL={status:'proposal' as const,feeBasis:'net_product_sales_v1' as const,feeBps:300,minimumFeeMinor:0,feeMode:'floor' as const,reserveBps:0};
+type FeeBasis='net_after_costs_v1'|'net_product_sales_v1';
 function requireFinance(a:Actor,role:FinanceRole){if(a.kind!=='user'||!a.roles.includes(role))throw new HttpError(403,'FINANCE_ROLE_REQUIRED');return a.userId!;}
 export function requireFinancePreparer(a:Actor,allowScopedAgent=false){
   if(allowScopedAgent&&a.kind==='agent'&&agentHas(a,'finance:prepare:odyssy','finance_preparer'))return a.userId!;
@@ -18,11 +20,12 @@ export function financeOverview(a:Actor){
   anyFinance(a);
   const odyssy=odyssyFinance(a);
   return {
+    launchPolicyProposal:odyssy?LAUNCH_POLICY_PROPOSAL:null,
     events:odyssy?db().query("SELECT e.id,e.checkout_id,e.kind,e.amount_minor,e.currency,e.source,e.created_at,COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id ORDER BY e.created_at DESC LIMIT 250").rows:[],
     costs:odyssy?db().query('SELECT id,checkout_id,category,amount_minor,status,evidence_ref,entered_by,verified_by,created_at FROM commerce_costs ORDER BY created_at DESC LIMIT 250').rows:[],
     exceptions:odyssy?financeExceptions():[],
     policies:odyssy?db().query('SELECT * FROM settlement_policies ORDER BY effective_from DESC').rows:[],
-    statements:odyssy?db().query('SELECT id,period_start,period_end,version,status,snapshot,prepared_by,approved_by,payment_ref FROM settlement_statements ORDER BY period_end DESC,version DESC LIMIT 100').rows:db().query("SELECT id,period_start,period_end,version,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end DESC,version DESC LIMIT 100").rows.map(row=>({id:row.id,period_start:row.period_start,period_end:row.period_end,version:row.version,status:row.status,payment_ref:row.payment_ref,snapshot:{totals:{netSalesMinor:row.snapshot.totals.netSalesMinor,verifiedCostsMinor:row.snapshot.totals.verifiedCostsMinor,adminFeeMinor:row.snapshot.totals.adminFeeMinor,reserveMinor:row.snapshot.totals.reserveMinor,payableMinor:row.snapshot.totals.payableMinor},exceptions:[]}})),
+    statements:odyssy?db().query('SELECT id,period_start,period_end,version,status,snapshot,prepared_by,approved_by,payment_ref FROM settlement_statements ORDER BY period_end DESC,version DESC LIMIT 100').rows:db().query("SELECT id,period_start,period_end,version,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end DESC,version DESC LIMIT 100").rows.map(row=>({id:row.id,period_start:row.period_start,period_end:row.period_end,version:row.version,status:row.status,payment_ref:row.payment_ref,snapshot:{totals:{netSalesMinor:row.snapshot.totals.netSalesMinor,productSalesMinor:row.snapshot.totals.productSalesMinor,productRefundsMinor:row.snapshot.totals.productRefundsMinor,buyerShippingCollectedMinor:row.snapshot.totals.buyerShippingCollectedMinor,feeBaseMinor:row.snapshot.totals.feeBaseMinor,verifiedCostsMinor:row.snapshot.totals.verifiedCostsMinor,adminFeeMinor:row.snapshot.totals.adminFeeMinor,reserveMinor:row.snapshot.totals.reserveMinor,payableMinor:row.snapshot.totals.payableMinor},exceptions:[]}})),
     creatorAllocations:a.roles.some(role=>role==='guild_finance'||role==='guild_finance_approver')||agentHas(a,'finance:read:guild','guild_finance')?db().query('SELECT id,settlement_id,creator_ref,amount_minor,status,evidence_ref,payment_ref,entered_by,approved_by FROM creator_allocations ORDER BY created_at DESC LIMIT 250').rows:[],
   };
 }
@@ -72,29 +75,42 @@ export function createPolicy(a:Actor,input:Record<string,unknown>){
   const effectiveFrom=date(input.effectiveFrom),feeBps=integer(input.feeBps,0,10000),minimum=integer(input.minimumFeeMinor,0,10_000_000),reserveBps=integer(input.reserveBps,0,10000),evidenceRef=text(input.evidenceRef);
   if(reserveBps!==0)throw new HttpError(422,'RESERVE_LEDGER_NOT_IMPLEMENTED');
   const mode=input.feeMode;if(mode!=='additive'&&mode!=='floor')throw new HttpError(422,'INVALID_FEE_MODE');
+  const basis=input.feeBasis===undefined?'net_after_costs_v1':input.feeBasis;if(basis!=='net_after_costs_v1'&&basis!=='net_product_sales_v1')throw new HttpError(422,'INVALID_FEE_BASIS');
+  if(basis==='net_product_sales_v1'&&effectiveFrom.slice(8)!=='01')throw new HttpError(422,'POLICY_MONTH_START_REQUIRED');
   const policyId=id('pol');
   if(db().query('SELECT 1 FROM settlement_policies WHERE effective_from=?1',[effectiveFrom]).rowCount)throw new HttpError(409,'POLICY_DATE_EXISTS');
-  db().query('INSERT INTO settlement_policies(id,effective_from,fee_bps,minimum_fee_minor,fee_mode,reserve_bps,approved_by,evidence_ref) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)',[policyId,effectiveFrom,feeBps,minimum,mode,reserveBps,user,evidenceRef]);
+  if(basis==='net_product_sales_v1'&&db().query("SELECT 1 FROM settlement_statements WHERE status IN ('approved','paid') AND period_end>=?1 LIMIT 1",[effectiveFrom]).rowCount)throw new HttpError(409,'POLICY_OVERLAPS_APPROVED_PERIOD');
+  db().query('INSERT INTO settlement_policies(id,effective_from,fee_bps,minimum_fee_minor,fee_mode,reserve_bps,approved_by,evidence_ref,fee_basis) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)',[policyId,effectiveFrom,feeBps,minimum,mode,reserveBps,user,evidenceRef,basis]);
   return {id:policyId};
 }
 
-export type SettlementMath={salesMinor:number;refundsMinor:number;netSalesMinor:number;verifiedCostsMinor:number;feeBaseMinor:number;adminFeeMinor:number;reserveMinor:number;payableMinor:number};
-export function settlementMath(sales:number,refunds:number,costs:number,policy:{fee_bps:number;minimum_fee_minor:number;fee_mode:'additive'|'floor';reserve_bps:number}):SettlementMath{
+export type SettlementMath={salesMinor:number;refundsMinor:number;netSalesMinor:number;verifiedCostsMinor:number;feeBaseMinor:number;adminFeeMinor:number;reserveMinor:number;payableMinor:number;productSalesMinor?:number;productRefundsMinor?:number;buyerShippingCollectedMinor?:number};
+export function settlementMath(sales:number,refunds:number,costs:number,policy:{fee_bps:number;minimum_fee_minor:number;fee_mode:'additive'|'floor';reserve_bps:number;fee_basis?:FeeBasis},buyerShippingCollected=0):SettlementMath{
   if(policy.reserve_bps!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
-  const netSales=sales+refunds,base=Math.max(0,netSales-costs);
-  const percentage=Math.ceil(base*policy.fee_bps/10000);
+  const basis=policy.fee_basis||'net_after_costs_v1';
+  if(basis!=='net_after_costs_v1'&&basis!=='net_product_sales_v1')throw new HttpError(422,'INVALID_FEE_BASIS');
+  const netSales=sales+refunds,base=Math.max(0,basis==='net_product_sales_v1'?netSales:netSales-costs);
+  const percentage=basis==='net_product_sales_v1'?Math.round(base*policy.fee_bps/10000):Math.ceil(base*policy.fee_bps/10000);
   const fee=policy.fee_mode==='additive'?policy.minimum_fee_minor+percentage:Math.max(policy.minimum_fee_minor,percentage);
   const reserve=0;
-  return {salesMinor:sales,refundsMinor:refunds,netSalesMinor:netSales,verifiedCostsMinor:costs,feeBaseMinor:base,adminFeeMinor:fee,reserveMinor:reserve,payableMinor:netSales-costs-fee-reserve};
+  const result: SettlementMath={salesMinor:sales,refundsMinor:refunds,netSalesMinor:netSales,verifiedCostsMinor:costs,feeBaseMinor:base,adminFeeMinor:fee,reserveMinor:reserve,payableMinor:netSales+buyerShippingCollected-costs-fee-reserve};
+  if(basis==='net_product_sales_v1')Object.assign(result,{productSalesMinor:sales,productRefundsMinor:refunds,buyerShippingCollectedMinor:buyerShippingCollected});
+  return result;
 }
 function periodSnapshot(sql:Sql,start:string,end:string,policy:any){
   if(!policy||policy.reserve_bps!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
+  if(sql.query('SELECT 1 FROM settlement_policies WHERE effective_from>?1 AND effective_from<=?2 LIMIT 1',[start,end]).rowCount)throw new HttpError(409,'POLICY_PERIOD_BOUNDARY');
   const events=sql.query("SELECT id,checkout_id,kind,amount_minor,source_key FROM commerce_financial_events WHERE date(created_at)>=?1 AND date(created_at)<=?2 ORDER BY created_at,id",[start,end]).rows;
   const costs=sql.query("SELECT id,checkout_id,category,amount_minor,status FROM commerce_costs WHERE status='verified' AND effective_on>=?1 AND effective_on<=?2 ORDER BY created_at,id",[start,end]).rows;
   const sale=events.filter(e=>e.kind==='sale').reduce((s,e)=>s+e.amount_minor,0);
   const refunds=events.filter(e=>e.kind==='refund').reduce((s,e)=>s+e.amount_minor,0);
+  const buyerShipping=events.filter(e=>e.kind==='buyer_shipping_collected').reduce((s,e)=>s+e.amount_minor,0);
   const verifiedCosts=costs.filter(c=>c.status==='verified').reduce((s,c)=>s+c.amount_minor,0);
   const exceptions:any[]=[];
+  for(const refund of events.filter(e=>e.kind==='refund'&&e.checkout_id)){
+    const priorSale=sql.query("SELECT id,date(created_at) sale_date FROM commerce_financial_events WHERE checkout_id=?1 AND kind='sale' AND date(created_at)<?2 ORDER BY created_at LIMIT 1",[refund.checkout_id,start]).rows[0];
+    if(priorSale)exceptions.push({checkoutId:refund.checkout_id,code:'CROSS_PERIOD_REFUND_FEE_CREDIT_REVIEW'});
+  }
   const checkoutIds=new Set(events.map(e=>e.checkout_id).filter(Boolean));
   for(const checkoutId of checkoutIds){
     const checkout=sql.query('SELECT status,checkout_mode FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
@@ -107,7 +123,7 @@ function periodSnapshot(sql:Sql,start:string,end:string,policy:any){
   }
   if(sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id IS NULL AND status='unverified' AND date(created_at)>=?1 AND date(created_at)<=?2 LIMIT 1",[start,end]).rowCount)exceptions.push({code:'STORE_COST_UNVERIFIED'});
   if(sql.query("SELECT 1 FROM shopify_webhook_inbox WHERE status='needs_review' AND date(received_at)>=?1 AND date(received_at)<=?2 LIMIT 1",[start,end]).rowCount)exceptions.push({code:'WEBHOOK_NEEDS_REVIEW'});
-  const totals=settlementMath(sale,refunds,verifiedCosts,policy);
+  const totals=settlementMath(sale,refunds,verifiedCosts,policy,policy.fee_basis==='net_product_sales_v1'?buyerShipping:0);
   if(totals.payableMinor<0)exceptions.push({code:'NEGATIVE_SETTLEMENT_REQUIRES_FUNDING'});
   return {periodStart:start,periodEnd:end,policyId:policy.id,eventIds:events.map(e=>e.id),costIds:costs.map(c=>c.id),totals,exceptions};
 }
@@ -117,6 +133,7 @@ export function prepareStatement(a:Actor,input:Record<string,unknown>){
   return tx(sql=>{
     const policy=sql.query('SELECT * FROM settlement_policies WHERE effective_from<=?1 ORDER BY effective_from DESC LIMIT 1',[start]).rows[0];
     if(!policy)throw new HttpError(409,'SETTLEMENT_POLICY_MISSING');
+    if(policy.fee_basis==='net_product_sales_v1'&&(start.slice(8)!=='01'||end!==new Date(Date.UTC(Number(start.slice(0,4)),Number(start.slice(5,7)),0)).toISOString().slice(0,10)))throw new HttpError(422,'FULL_MONTH_REQUIRED');
     const snapshot=periodSnapshot(sql,start,end,policy);
     const version=(sql.query('SELECT MAX(version) n FROM settlement_statements WHERE period_start=?1 AND period_end=?2',[start,end]).rows[0]?.n||0)+1;
     const statementId=id('stm');
@@ -192,8 +209,8 @@ export function financeCsv(a:Actor){
   anyFinance(a);
   const quote=(v:unknown)=>{const raw=String(v??'').replace(/[\r\n\t]/g,' ');const safe=/^[=+\-@]/.test(raw)?`'${raw}`:raw;return `"${safe.replaceAll('"','""')}"`};
   if(!odyssyFinance(a)){
-    const cols=['statement_id','period_start','period_end','status','net_sales_minor','verified_costs_minor','admin_fee_minor','reserve_minor','payable_minor','payment_ref'];
-    const rows=db().query("SELECT id,period_start,period_end,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end,id").rows.map(row=>({statement_id:row.id,period_start:row.period_start,period_end:row.period_end,status:row.status,net_sales_minor:row.snapshot.totals.netSalesMinor,verified_costs_minor:row.snapshot.totals.verifiedCostsMinor,admin_fee_minor:row.snapshot.totals.adminFeeMinor,reserve_minor:row.snapshot.totals.reserveMinor,payable_minor:row.snapshot.totals.payableMinor,payment_ref:row.payment_ref}));
+    const cols=['statement_id','period_start','period_end','status','net_sales_minor','product_sales_minor','product_refunds_minor','buyer_shipping_collected_minor','fee_base_minor','verified_costs_minor','admin_fee_minor','reserve_minor','payable_minor','payment_ref'];
+    const rows=db().query("SELECT id,period_start,period_end,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end,id").rows.map(row=>({statement_id:row.id,period_start:row.period_start,period_end:row.period_end,status:row.status,net_sales_minor:row.snapshot.totals.netSalesMinor,product_sales_minor:row.snapshot.totals.productSalesMinor,product_refunds_minor:row.snapshot.totals.productRefundsMinor,buyer_shipping_collected_minor:row.snapshot.totals.buyerShippingCollectedMinor,fee_base_minor:row.snapshot.totals.feeBaseMinor,verified_costs_minor:row.snapshot.totals.verifiedCostsMinor,admin_fee_minor:row.snapshot.totals.adminFeeMinor,reserve_minor:row.snapshot.totals.reserveMinor,payable_minor:row.snapshot.totals.payableMinor,payment_ref:row.payment_ref}));
     return [cols.join(','),...rows.map(row=>cols.map(c=>quote((row as Record<string,unknown>)[c])).join(','))].join('\r\n')+'\r\n';
   }
   const rows=db().query("SELECT e.id,e.checkout_id,e.kind,e.amount_minor,e.currency,e.source,e.source_key,e.created_at,COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id ORDER BY e.created_at,e.id").rows;

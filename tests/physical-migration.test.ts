@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
+import { settlementMath } from '../src/lib/finance';
 
 describe('physical migration',()=>{
   it('preserves populated PDF checkout foreign keys and grants',()=>{
@@ -18,6 +19,13 @@ describe('physical migration',()=>{
     expect(sql.prepare("SELECT product_kind,checkout_mode FROM checkout_attempts WHERE id='c1'").get()).toEqual({product_kind:'digital',checkout_mode:'unknown'});
     expect(sql.prepare("SELECT checkout_id FROM paid_digital_grants WHERE id='g1'").get()).toEqual({checkout_id:'c1'});
     expect(sql.prepare("SELECT checkout_id FROM purchase_claims WHERE token_hash='claim'").get()).toEqual({checkout_id:'c1'});
+    sql.prepare("INSERT INTO settlement_policies(id,effective_from,fee_bps,minimum_fee_minor,fee_mode,reserve_bps,approved_by,evidence_ref) VALUES('pol-old','2026-01-01',300,50,'floor',0,'u1','original-agreement')").run();
+    sql.exec(readFileSync(new URL('../sql/005_settlement_fee_basis.sql',import.meta.url),'utf8'));
+    const policy=sql.prepare("SELECT * FROM settlement_policies WHERE id='pol-old'").get() as any;
+    expect(policy).toMatchObject({fee_basis:'net_after_costs_v1',fee_bps:300,minimum_fee_minor:50,fee_mode:'floor',evidence_ref:'original-agreement',approved_by:'u1'});
+    expect(settlementMath(10000,0,6000,policy).adminFeeMinor).toBe(120);
+    expect(sql.pragma('integrity_check')).toEqual([{integrity_check:'ok'}]);
+    expect(sql.pragma('foreign_key_check')).toEqual([]);
     sql.close();
   });
 });
