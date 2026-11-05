@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { appMode, assertPreviewReadOnly, publicConfig } from '../src/lib/config';
-import { shopifyCatalog, shopifyProduct } from '../src/lib/shopify';
+import { shopifyCatalog, shopifyProduct, safeProductHtml } from '../src/lib/shopify';
 import { workOnce } from '../src/lib/worker';
 import { GET as portalCallback } from '../src/app/portal/callback/route';
 import { GET as apiGet, POST as apiPost, PATCH as apiPatch } from '../src/app/api/v1/[...path]/route';
@@ -57,6 +57,43 @@ describe('Shopify read-only Storefront adapter', () => {
     expect(fetcher.mock.calls[0][0]).toBe('https://test-shop.myshopify.com/api/2026-10/graphql.json');
     expect(fetcher.mock.calls[0][1].headers['Shopify-Storefront-Private-Token']).toBe('private-secret');
     expect(JSON.parse(fetcher.mock.calls[1][1].body).variables.after).toBe('cursor1');
+  });
+  it('returns gallery views, variant image and allowed structured details for one product', async () => {
+    configured();
+    const base=product();
+    const enriched={...base,descriptionHtml:'<h2>Guild polo</h2><p>Front and back views.</p>',
+      featuredImage:{url:'https://cdn.shopify.com/front.jpg',altText:'Front',width:800,height:900},
+      images:{edges:[{node:{url:'https://cdn.shopify.com/front.jpg',altText:'Front'}},{node:{url:'https://cdn.shopify.com/back.jpg',altText:'Back'}}]},
+      metafields:[{namespace:'commerce',key:'materials',value:'Cotton'},{namespace:'commerce',key:'creator',value:'RaidGuild'},{namespace:'private',key:'secret',value:'do not expose'}],
+      variants:{edges:[{node:{...base.variants.edges[0].node,image:{url:'https://cdn.shopify.com/back.jpg',altText:'Back in black'}}}]}};
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response([{node:enriched}])));
+    const result=await shopifyProduct('polo');
+    expect(result.body.images).toEqual([{url:'https://cdn.shopify.com/front.jpg',alt:'Front',width:800,height:900},{url:'https://cdn.shopify.com/back.jpg',alt:'Back'}]);
+    expect(result.body.variants[0].image).toMatchObject({alt:'Back in black'});
+    expect(result.body.descriptionHtml).toContain('<h2>Guild polo</h2>');
+    expect(result.body.details).toEqual({materials:'Cotton',creator:'RaidGuild'});
+    expect(JSON.stringify(result)).not.toContain('do not expose');
+  });
+  it('loads all variants for detail while marking catalog previews as partial', async () => {
+    configured();
+    const first={...product(),variants:{edges:Array.from({length:100},(_,i)=>({node:{id:`gid://shopify/ProductVariant/${i+1}`,title:`Size ${i+1}`,availableForSale:true,price:{amount:'35.00',currencyCode:'USD'}}})),pageInfo:{hasNextPage:true,endCursor:'variant-cursor-100'}}};
+    const last={id:first.id,variants:{edges:[{node:{id:'gid://shopify/ProductVariant/101',title:'Size 101',availableForSale:true,price:{amount:'36.00',currencyCode:'USD'}}}],pageInfo:{hasNextPage:false,endCursor:'variant-cursor-101'}}};
+    const fetcher=vi.fn().mockResolvedValueOnce(response([{node:first}])).mockResolvedValueOnce({ok:true,json:async()=>({data:{node:last}})});
+    vi.stubGlobal('fetch',fetcher);
+    const detail=await shopifyProduct('polo');
+    expect(detail.body.variants).toHaveLength(101);
+    expect(detail.body.variantsTruncated).toBe(false);
+    expect(detail.body.variants[100]).toMatchObject({id:'gid://shopify/ProductVariant/101',priceMinor:3600});
+    expect(JSON.parse(fetcher.mock.calls[1][1].body).variables).toEqual({id:first.id,after:'variant-cursor-100'});
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response([{node:first}])));
+    expect((await shopifyCatalog())[0].body.variantsTruncated).toBe(true);
+  });
+  it('removes unsafe markup and links while retaining editorial HTML', () => {
+    const sanitized=safeProductHtml('<h2>Story</h2><p onclick="alert(1)">Safe <strong>detail</strong><script>alert(2)</script><img src=x onerror=alert(3)><a href="javascript:alert(4)" onclick="x">bad link</a><a href="https://example.com/?x=1&y=2">good link</a></p><style>evil</style>');
+    expect(sanitized).toContain('<h2>Story</h2>');
+    expect(sanitized).toContain('<strong>detail</strong>');
+    expect(sanitized).toContain('href="https://example.com/?x=1&amp;y=2"');
+    for (const forbidden of ['onclick','onerror','javascript:','<script','alert(2)','<img','<style','evil']) expect(sanitized).not.toContain(forbidden);
   });
   it('returns empty catalog without making up demo products', async () => { configured(); vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response([]))); expect(await shopifyCatalog()).toEqual([]); });
   it('uses exact handle lookup and 404 for a missing product', async () => {
