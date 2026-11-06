@@ -1,0 +1,63 @@
+{
+  "name": "raidguild-commerce",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3310",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3310",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:seed": "tsx scripts/seed.ts",
+    "db:seed:preview": "tsx scripts/seed-preview.ts",
+    "worker": "tsx scripts/worker.ts",
+    "finance:role": "tsx scripts/finance-role.ts",
+    "finance:agent": "tsx scripts/finance-agent.ts",
+    "creator:agreement": "tsx scripts/creator-agreement.ts",
+    "creator:manager": "tsx scripts/creator-manager-role.ts",
+    "creator:agent": "tsx scripts/creator-agent.ts",
+    "pricing:verify-cost": "tsx scripts/verify-variant-cost.ts",
+    "test": "tsx scripts/prepare-test-db.ts && vitest run",
+    "test:e2e": "playwright test",
+    "nft:compile": "node scripts/compile-receipt.mjs",
+    "nft:deploy:sepolia": "node scripts/deploy-receipt.mjs",
+    "nft:receipts": "tsx scripts/nft-receipts.ts"
+  },
+  "dependencies": {
+    "@raidguild/brand-system": "file:vendor/raidguild-brand-system-0.1.0-dev.sha19e4af6.tgz",
+    "@tailwindcss/postcss": "^4.3.4",
+    "better-sqlite3": "12.4.1",
+    "htmlparser2": "10.1.0",
+    "jose": "^6.1.0",
+    "next": "^16.4.5",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "sharp": "0.35.5",
+    "tailwindcss": "^4.3.4",
+    "viem": "2.57.16",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@openzeppelin/contracts": "5.7.0",
+    "@playwright/test": "^1.64.1",
+    "@types/better-sqlite3": "7.6.13",
+    "@types/node": "^22.18.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "dotenv": "^18.0.9",
+    "solc": "0.8.30",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@10.14.0",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3"
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+.next
+playwright-report
+test-results
+.playwright-browsers
+coverage
+data
+.pnpm-store
+*.sqlite*
+*.log
