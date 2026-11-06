@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {db,tx} from '../src/lib/db';
 import {hash,type Actor} from '../src/lib/security';
 import {optInCollectible,ownedCheckout,queuePaidCollectible,collectibleView,publicCollectible} from '../src/lib/collectibles';
-import {collectibleReadiness,COLLECTIBLE_DISCLAIMER_VERSION} from '../src/lib/collectible-config';
+import {collectibleConfig,DEFAULT_SEPOLIA_RPC,collectibleReadiness,COLLECTIBLE_DISCLAIMER_VERSION} from '../src/lib/collectible-config';
 import {prepareArtwork,receiptSvg} from '../src/lib/collectible-artwork';
 import {rmSync,readFileSync} from 'node:fs';
 const address='0x2222222222222222222222222222222222222222';
@@ -19,6 +19,14 @@ const actor:Actor={kind:'guest',key:'guest:'+hash('nft-cookie'),roles:[],scopes:
 const consent={recipient:address,confirmed:true,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION};
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals()});
 describe('optional collectible ownership and privacy',()=>{
+ it('defaults only Sepolia to public RPC and preserves explicit overrides',()=>{
+  vi.stubEnv('NFT_CHAIN_ID','11155111');vi.stubEnv('NFT_RPC_URL','');
+  expect(collectibleConfig().rpc).toBe(DEFAULT_SEPOLIA_RPC);
+  expect(collectibleReadiness()).not.toContain('NFT_RPC_NOT_CONFIGURED');
+  vi.stubEnv('NFT_RPC_URL','https://private.example/rpc');expect(collectibleConfig().rpc).toBe('https://private.example/rpc');
+  vi.stubEnv('NFT_RPC_URL','');vi.stubEnv('NFT_CHAIN_ID','31337');expect(collectibleConfig().rpc).toBe('');
+  expect(readFileSync('scripts/deploy-receipt.mjs','utf8')).toContain(DEFAULT_SEPOLIA_RPC);
+ });
  it('retains opt-in pending setup; rejects invalid consent without changing checkout',()=>{
   vi.stubEnv('ENABLE_NFT_RECEIPTS','true');const id=fixture();
   expect(()=>tx(sql=>optInCollectible(sql,actor,id,{...consent,confirmed:false}))).toThrow();

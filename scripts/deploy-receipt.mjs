@@ -4,8 +4,9 @@ import {createPublicClient,createWalletClient,http,isAddress,formatEther} from '
 import {privateKeyToAccount} from 'viem/accounts';
 import {sepolia} from 'viem/chains';
 import {createInterface} from 'node:readline/promises';
-const {NFT_RPC_URL,NFT_DEPLOYER_PRIVATE_KEY,NFT_ADMIN_ADDRESS,NFT_MINTER_ADDRESS}=process.env;
-if(!NFT_RPC_URL||!/^0x[0-9a-fA-F]{64}$/.test(NFT_DEPLOYER_PRIVATE_KEY||'')||!isAddress(NFT_ADMIN_ADDRESS||'')||!isAddress(NFT_MINTER_ADDRESS||'')||NFT_ADMIN_ADDRESS.toLowerCase()===NFT_MINTER_ADDRESS.toLowerCase())throw new Error('Set RPC, deployer key and distinct public admin/minter addresses in this terminal only.');
+const {NFT_DEPLOYER_PRIVATE_KEY,NFT_ADMIN_ADDRESS,NFT_MINTER_ADDRESS}=process.env;
+const NFT_RPC_URL=process.env.NFT_RPC_URL?.trim()||'https://ethereum-sepolia-rpc.publicnode.com';
+if(!NFT_RPC_URL||!/^0x[0-9a-fA-F]{64}$/.test(NFT_DEPLOYER_PRIVATE_KEY||'')||!isAddress(NFT_ADMIN_ADDRESS||'')||!isAddress(NFT_MINTER_ADDRESS||'')||NFT_ADMIN_ADDRESS.toLowerCase()===NFT_MINTER_ADDRESS.toLowerCase())throw new Error('Set deployer key and distinct public admin/minter addresses in this terminal only.');
 const artifact=JSON.parse(fs.readFileSync('contracts/artifacts/CommerceReceipt.json','utf8'));
 const account=privateKeyToAccount(NFT_DEPLOYER_PRIVATE_KEY),transport=http(NFT_RPC_URL,{retryCount:0}),client=createPublicClient({chain:sepolia,transport}),wallet=createWalletClient({chain:sepolia,transport,account});
 if(await client.getChainId()!==11155111)throw new Error('Sepolia only');

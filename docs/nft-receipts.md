@@ -37,7 +37,7 @@ Send **Sepolia test ETH** to the new minter address using a Sepolia faucet or an
 
 Choose a **different**, externally controlled wallet or multisig address for `NFT_ADMIN_ADDRESS`. Its private key stays outside the app. If using the minter as the deployer, enter the same newly generated minter private key at the later hidden deployer-key prompt; the contract still assigns administration to the separate admin address.
 
-Obtain a Sepolia RPC URL from your RPC provider before continuing.
+The app and deployment script default to the public Sepolia RPC `https://ethereum-sepolia-rpc.publicnode.com`; no RPC account or API key is required. Set `NFT_RPC_URL` only to override it. Public RPC availability and rate limits can delay minting; retries preserve the same signed transaction.
 
 ### 3. Compile and deploy the receipt contract
 
@@ -46,8 +46,6 @@ From the repository in Bash, user-run only:
 ```bash
 cd /home/dekanjbrown/Projects/raidguild/raidguild-commerce
 pnpm nft:compile
-read -rsp 'Sepolia RPC URL (hidden): ' NFT_RPC_URL; echo
-export NFT_RPC_URL
 read -rp 'External admin address: ' NFT_ADMIN_ADDRESS
 export NFT_ADMIN_ADDRESS
 read -rp 'Dedicated minter address: ' NFT_MINTER_ADDRESS
@@ -71,11 +69,18 @@ railway variable set --service raidguild-commerce --skip-deploys \
   NFT_PUBLIC_ORIGIN=https://raidguild-commerce-production.up.railway.app \
   NFT_ASSET_DIR=/data/collectibles NFT_CONFIRMATIONS=3 \
   NFT_MAX_GAS=4000000 NFT_MAX_FEE_PER_GAS_GWEI=10
-printf '%s' "$NFT_RPC_URL" | railway variable set --stdin NFT_RPC_URL --service raidguild-commerce --skip-deploys
 read -rsp 'Dedicated minter private key (hidden): ' NFT_MINTER_PRIVATE_KEY; echo
 printf '%s' "$NFT_MINTER_PRIVATE_KEY" | railway variable set --stdin NFT_MINTER_PRIVATE_KEY --service raidguild-commerce --skip-deploys
-unset NFT_MINTER_PRIVATE_KEY NFT_RPC_URL
+unset NFT_MINTER_PRIVATE_KEY
 railway redeploy --service raidguild-commerce --yes
+```
+
+A private RPC override is optional. If needed, set it without placing any provider API key in command history:
+
+```bash
+read -rsp 'RPC override URL (hidden): ' NFT_RPC_URL; echo
+printf '%s' "$NFT_RPC_URL" | railway variable set --stdin NFT_RPC_URL --service raidguild-commerce --skip-deploys
+unset NFT_RPC_URL
 ```
 
 The key is passed through stdin, not shell history or process arguments. Use Railway's dashboard to **seal** the key/RPC variables after setting them; CLI stdin does not itself seal a variable. Do not use NEXT_PUBLIC_ names. Only the minter key belongs in the app, never the admin/deployer key. Gas-price caps delay minting without blocking purchases. Maintain only a small minting gas balance and revoke MINTER_ROLE externally if necessary.

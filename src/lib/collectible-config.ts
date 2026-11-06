@@ -1,10 +1,11 @@
+export const DEFAULT_SEPOLIA_RPC='https://ethereum-sepolia-rpc.publicnode.com';
 export const COLLECTIBLE_DISCLAIMER_VERSION='2026-11-06';
 export const COLLECTIBLE_DISCLAIMER='Receive a collectible featuring your purchased product’s artwork. It does not grant product access, ownership rights, or refund rights. Holding this NFT definitely does not guarantee eligibility for, or factor into, any future airdrop.';
 export function collectibleEnabled(){return process.env.ENABLE_NFT_RECEIPTS==='true';}
 export function collectibleConfig(){
  const chainId=Number(process.env.NFT_CHAIN_ID||11155111);
  const positive=(name:string,fallback:number)=>{const n=Number(process.env[name]||fallback);return Number.isSafeInteger(n)&&n>0?n:fallback;};
- return {chainId,contract:process.env.NFT_CONTRACT_ADDRESS||'',rpc:process.env.NFT_RPC_URL||'',origin:(process.env.NFT_PUBLIC_ORIGIN||process.env.APP_ORIGIN||'').replace(/\/+$/,''),assetDir:process.env.NFT_ASSET_DIR||'/data/collectibles',confirmations:positive('NFT_CONFIRMATIONS',3),maxGas:positive('NFT_MAX_GAS',4000000),maxFeeGwei:positive('NFT_MAX_FEE_PER_GAS_GWEI',10)};
+ return {chainId,contract:process.env.NFT_CONTRACT_ADDRESS||'',rpc:process.env.NFT_RPC_URL?.trim()||(chainId===11155111?DEFAULT_SEPOLIA_RPC:''),origin:(process.env.NFT_PUBLIC_ORIGIN||process.env.APP_ORIGIN||'').replace(/\/+$/,''),assetDir:process.env.NFT_ASSET_DIR||'/data/collectibles',confirmations:positive('NFT_CONFIRMATIONS',3),maxGas:positive('NFT_MAX_GAS',4000000),maxFeeGwei:positive('NFT_MAX_FEE_PER_GAS_GWEI',10)};
 }
 export function collectibleReadiness(){
  const c=collectibleConfig(),reasons:string[]=[];
