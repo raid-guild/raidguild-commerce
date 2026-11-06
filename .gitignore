@@ -13,3 +13,6 @@ test-results/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+/contracts/cache/
+/contracts/out/

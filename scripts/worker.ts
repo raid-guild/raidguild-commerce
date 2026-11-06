@@ -1,3 +1,4 @@
+import {collectibleTick} from '../src/lib/collectible-worker';
 import { db } from '../src/lib/db';
 import { workOnce } from '../src/lib/worker';
 import { processWebhookInbox, reconcileOnePending, deliverOneReceipt } from '../src/lib/paid-checkout';
@@ -6,7 +7,8 @@ async function run(){
     const inbox=await processWebhookInbox();
     const reconcile=await reconcileOnePending();
     const delivered=await deliverOneReceipt();
-    return inbox||reconcile||delivered;
+    const minted=await collectibleTick().catch(()=>false);
+    return inbox||reconcile||delivered||minted;
   }
   return workOnce();
 }

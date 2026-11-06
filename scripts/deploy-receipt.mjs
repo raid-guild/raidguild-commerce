@@ -1,0 +1,22 @@
+// User-run Sepolia deployment. Never run this with a private key in a command argument.
+import fs from 'node:fs';
+import {createPublicClient,createWalletClient,http,isAddress,formatEther} from 'viem';
+import {privateKeyToAccount} from 'viem/accounts';
+import {sepolia} from 'viem/chains';
+import {createInterface} from 'node:readline/promises';
+const {NFT_RPC_URL,NFT_DEPLOYER_PRIVATE_KEY,NFT_ADMIN_ADDRESS,NFT_MINTER_ADDRESS}=process.env;
+if(!NFT_RPC_URL||!/^0x[0-9a-fA-F]{64}$/.test(NFT_DEPLOYER_PRIVATE_KEY||'')||!isAddress(NFT_ADMIN_ADDRESS||'')||!isAddress(NFT_MINTER_ADDRESS||'')||NFT_ADMIN_ADDRESS.toLowerCase()===NFT_MINTER_ADDRESS.toLowerCase())throw new Error('Set RPC, deployer key and distinct public admin/minter addresses in this terminal only.');
+const artifact=JSON.parse(fs.readFileSync('contracts/artifacts/CommerceReceipt.json','utf8'));
+const account=privateKeyToAccount(NFT_DEPLOYER_PRIVATE_KEY),transport=http(NFT_RPC_URL,{retryCount:0}),client=createPublicClient({chain:sepolia,transport}),wallet=createWalletClient({chain:sepolia,transport,account});
+if(await client.getChainId()!==11155111)throw new Error('Sepolia only');
+const {encodeDeployData}=await import('viem');
+const data=encodeDeployData({abi:artifact.abi,bytecode:artifact.bytecode,args:[NFT_ADMIN_ADDRESS,NFT_MINTER_ADDRESS]});
+const gas=await client.estimateGas({account,data}),fees=await client.estimateFeesPerGas();
+console.log('Deploy on Sepolia. Admin:',NFT_ADMIN_ADDRESS,'Minter:',NFT_MINTER_ADDRESS);
+console.log('Estimated deployment gas:',String(gas),'Estimated maximum ETH:',formatEther(gas*fees.maxFeePerGas));
+const prompt=createInterface({input:process.stdin,output:process.stdout});const answer=await prompt.question('Type DEPLOY SEPOLIA to broadcast: ');prompt.close();
+if(answer!=='DEPLOY SEPOLIA')throw new Error('Deployment cancelled');
+const hash=await wallet.deployContract({abi:artifact.abi,bytecode:artifact.bytecode,args:[NFT_ADMIN_ADDRESS,NFT_MINTER_ADDRESS]});
+console.log('Deployment transaction:',hash);
+const receipt=await client.waitForTransactionReceipt({hash,confirmations:2});if(receipt.status!=='success')throw new Error('Deployment reverted');
+console.log('NFT_CONTRACT_ADDRESS='+receipt.contractAddress);

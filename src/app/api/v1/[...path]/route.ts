@@ -1,3 +1,5 @@
+import * as collectibles from '@/lib/collectibles';
+import {readFile} from 'node:fs/promises';
 import { NextRequest } from 'next/server';
 import { db, tx } from '@/lib/db';
 import { actor, anonymousCookie, anonymousToken, assertDemo, canonicalHash, createSession, guestCookie, guestToken, hash, HttpError, id, requireOrigin, sessionCookie, token } from '@/lib/security';
@@ -38,8 +40,15 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims','digital/paid-checkouts','physical/test-checkouts','digital/purchase-claims/request','digital/purchase-claims/redeem'].includes(path);
   const financeMutation=method==='POST'&&path.startsWith('finance/');
   const creatorMutation=creator.creatorEnabled()&&p[0]==='creator'&&['POST','PATCH'].includes(method);
+  const collectibleMutation=['POST','DELETE'].includes(method)&&p[0]==='checkouts'&&p[2]==='collectible'&&!p[3];
   const portalLogout=method==='POST'&&path==='session/logout';
-  if(method!=='GET'&&!(creatorMutation||pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation)||creator.creatorEnabled()&&portalLogout||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
+  if(method!=='GET'&&!(collectibleMutation||creatorMutation||pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation)||creator.creatorEnabled()&&portalLogout||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
+  if(method==='GET'&&p[0]==='collectibles'&&p[1]&&['metadata','artwork'].includes(p[2])&&!p[3]){
+    const row=collectibles.publicCollectible(p[1]);
+    if(p[2]==='metadata')return Response.json(JSON.parse(row.metadata),{headers:{'Cache-Control':'public,max-age=31536000,immutable'}});
+    const bytes=await readFile(row.artwork_path);
+    return new Response(new Uint8Array(bytes),{headers:{'Content-Type':'image/png','Cache-Control':'public,max-age=31536000,immutable','X-Content-Type-Options':'nosniff'}});
+  }
   if(method==='GET'&&p.join('/')==='config') return json(publicConfig());
   if(method==='GET'&&p.join('/')==='catalog/products') {
     let items:CatalogItem[]=[];
@@ -60,6 +69,13 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&!creator.creatorEnabled()) throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);
   if(method!=='GET') browserMutation(req);
+  if(p[0]==='checkouts'&&p[1]&&p[2]==='collectible'&&!p[3]){
+    const proof={anonymous:anonymousToken(req),paid:paidAccess(req)};
+    collectibles.requireCollectibles();collectibles.ownedCheckout(a,p[1],proof);
+    if(method==='GET')return json(collectibles.collectibleView(p[1]));
+    if(['POST','DELETE'].includes(method)){const input=method==='POST'?await body(req):{};const result=d.idem(a,'collectible.'+method,key(req),{id:p[1],input},sql=>({status:200,data:method==='POST'?collectibles.optInCollectible(sql,a,p[1],input,proof):collectibles.cancelCollectible(sql,a,p[1],proof)}));return json(result.data,result.status);}
+  }
+  if(method==='GET'&&path==='me/collectibles')return json(collectibles.listCollectibles(a,{anonymous:anonymousToken(req),paid:paidAccess(req)}));
   if(method==='GET'&&path==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes,portalAuthenticated:!!a.portalAuthenticated,portalMember:!!a.portalMember},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
   if(method!=='GET'&&a.kind==='guest'&&!anonymousToken(req)) throw new HttpError(401,'ANONYMOUS_SESSION_REQUIRED');
   if(creator.creatorEnabled()&&p[0]==='creator'){
@@ -118,6 +134,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='GET'&&path==='finance/overview')return json(finance.financeOverview(a));
   if(method==='GET'&&path.startsWith('finance/')){
     const exports:Record<string,()=>string>={
+      'finance/collectible-gas.csv':()=>finance.financeCollectibleGasCsv(a),
       'finance/events.csv':()=>finance.financeCsv(a),
       'finance/costs.csv':()=>finance.financeCostsCsv(a),
       'finance/exceptions.csv':()=>finance.financeExceptionsCsv(a),
@@ -240,3 +257,5 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
 }
 async function handle(req:NextRequest,ctx:Ctx){ try{return await dispatch(req,ctx);}catch(e){if(e instanceof HttpError)return json({error:{code:e.code,message:e.message}},e.status); console.error('Commerce API error',e);return json({error:{code:'INTERNAL_ERROR',message:'Unexpected error'}},500);} }
 export const GET=handle; export const POST=handle; export const PATCH=handle;
+
+export const DELETE=handle;

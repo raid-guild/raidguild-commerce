@@ -21,6 +21,7 @@ export function financeOverview(a:Actor){
   const odyssy=odyssyFinance(a);
   return {
     launchPolicyProposal:odyssy?LAUNCH_POLICY_PROPOSAL:null,
+    collectibleGas:odyssy?db().query("SELECT r.public_id,r.checkout_id,r.status,t.tx_hash,t.chain_id,t.gas_used,t.effective_gas_price,t.fee_wei FROM collectible_receipts r JOIN collectible_transactions t ON t.receipt_id=r.id ORDER BY t.updated_at DESC LIMIT 250").rows:[],
     events:odyssy?db().query("SELECT e.id,e.checkout_id,e.kind,e.amount_minor,e.currency,e.source,e.created_at,COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id ORDER BY e.created_at DESC LIMIT 250").rows:[],
     costs:odyssy?db().query('SELECT id,checkout_id,category,amount_minor,status,evidence_ref,entered_by,verified_by,created_at FROM commerce_costs ORDER BY created_at DESC LIMIT 250').rows:[],
     exceptions:odyssy?financeExceptions():[],
@@ -258,4 +259,11 @@ export function financeStatementsCsv(a:Actor){
     return {id:row.id,period_start:row.period_start,period_end:row.period_end,version:row.version,status:row.status,net_sales_minor:totals.netSalesMinor,product_sales_minor:totals.productSalesMinor,product_refunds_minor:totals.productRefundsMinor,buyer_shipping_collected_minor:totals.buyerShippingCollectedMinor,fee_base_minor:totals.feeBaseMinor,verified_costs_minor:totals.verifiedCostsMinor,admin_fee_minor:totals.adminFeeMinor,reserve_minor:totals.reserveMinor,payable_minor:totals.payableMinor,currency:'USD',payment_ref:row.payment_ref,...(odyssy?{policy_id:row.policy_id,prepared_by:row.prepared_by,approved_by:row.approved_by,approved_at:row.approved_at,paid_at:row.paid_at,created_at:row.created_at}:{})};
   });
   return csv(cols,rows);
+}
+
+export function financeCollectibleGasCsv(a:Actor){
+ requireOdyssyFinance(a);
+ const cols=['public_receipt_id','checkout_id','checkout_mode','status','transaction_hash','chain_id','gas_used','effective_gas_price_wei','fee_wei','created_at'];
+ const rows=db().query('SELECT r.public_id public_receipt_id,r.checkout_id,c.checkout_mode,t.status,t.tx_hash transaction_hash,t.chain_id,t.gas_used,t.effective_gas_price effective_gas_price_wei,t.fee_wei,t.created_at FROM collectible_transactions t JOIN collectible_receipts r ON r.id=t.receipt_id JOIN checkout_attempts c ON c.id=r.checkout_id ORDER BY t.created_at,t.id').rows;
+ return csv(cols,rows);
 }

@@ -60,3 +60,13 @@ Authorized preparation: `POST /api/v1/finance/statements` with an idempotency ke
 ## Buying and digital goods
 
 Digital purchases/downloads and suggested-price Field Guide checkout exist. Digital creator submission is not implemented yet. Guest checkout needs its own anonymous cookie initialized by `/api/v1/me`; it is not a stateless bearer payment API. Human buyers complete Shopify hosted checkout. Only verified payment processing grants paid access; a browser return is not proof. Never turn a test request into a real supplier order. Runtime configuration, verified cost floors and supplier holds govern available checkout paths. Do not disable working POC flows merely because this is a POC.
+
+## Optional NFT collectibles
+
+Public collectible metadata/artwork is readable at `/api/v1/collectibles/{publicId}/metadata` and `/artwork` after signing. Metadata contains a random public receipt ID, product artwork and immutable on-chain SVG fallback; it excludes order numbers, personal data, prices and refund state.
+
+The owner API `/api/v1/checkouts/{id}/collectible` supports GET, POST opt-in and DELETE cancellation before preparation/signing. POST requires an Ethereum recipient, `confirmed: true`, `disclaimerVersion: "2026-11-06"`, and `expectedRevision` for updates; mutations use Idempotency-Key. These routes require a human purchase-owner session or exact purchase proof, not creator/finance bearer credentials. `/api/v1/me/collectibles` lists purchases in that session. Never copy cookies or infer ownership from matching email. Physical guests currently need the original browser; a valid digital paid-proof session can access that exact purchase.
+
+Sepolia testing only; no wallet connection/signature or crypto payment required. Missing mint setup preserves requested intent; queue/sign/broadcast do not mean confirmed mint. Minting never blocks checkout or grants access. NFTs are not burned on refunds. Gas evidence is recorded in wei separately from USD cost entries; Odyssy finance can export all history at `/api/v1/finance/collectible-gas.csv`.
+
+Receive a collectible featuring your purchased product’s artwork. It does not grant product access, ownership rights, or refund rights. Holding this NFT definitely does not guarantee eligibility for, or factor into, any future airdrop.

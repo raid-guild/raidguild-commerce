@@ -1,3 +1,5 @@
+import { queuePaidCollectible } from './collectibles';
+import { fieldGuideProduct } from './pricing';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
@@ -45,8 +47,9 @@ async function beginCheckout(a:Actor,quoteId:string,email:string,physical:boolea
     if(product.body.type!=='physical'||!variant?.available||variant.currency!=='USD'||variant.priceMinor!==initial.base_minor)throw new HttpError(409,'PHYSICAL_CATALOG_CHANGED');
     await verifyPhysicalVariant(variant.id,product.id,variant.priceMinor);
     const price=requireCurrentPhysicalPrice(a,product.id,variant.id,variant.priceMinor,'shopify_test',{finalMinor:initial.final_minor,discountBps:initial.discount_bps,costFingerprint:initial.snapshot.costFingerprint});
-    physicalSnapshot={...initial.snapshot,productTitle:product.body.title,variantTitle:variant.title,retailMinor:variant.priceMinor,discountMinor:price.discountMinor};
+    physicalSnapshot={...initial.snapshot,productTitle:product.body.title,variantTitle:variant.title,image:variant.image?.url||product.body.image,imageFallback:product.body.image,retailMinor:variant.priceMinor,discountMinor:price.discountMinor};
   }
+  if(!physical){const product=fieldGuideProduct();physicalSnapshot={productTitle:product.body.title,variantTitle:'PDF',image:product.body.image};}
   const outcome=tx(sql=>{
     const q=sql.query("SELECT * FROM price_quotes WHERE id=?1 AND actor_key=?2 AND status=?3 AND expires_at>CURRENT_TIMESTAMP",[quoteId,a.key,physical?'ready_physical_test':'ready_paid']).rows[0];
     if(!q||(!physical&&q.product_id!==FIELD_GUIDE_ID)||!q.final_minor||q.currency!=='USD')throw new HttpError(404,'QUOTE_NOT_FOUND');
@@ -266,6 +269,7 @@ export async function reconcileCheckout(checkoutId:string):Promise<{id:string;st
     }
     sql.query('UPDATE checkout_attempts SET shopify_order_id=?2,status=?3,refunded_minor=?4,refunded_tax_minor=?5,shipping_minor=?6,tax_minor=?7,checkout_mode=?8,updated_at=CURRENT_TIMESTAMP WHERE id=?1',[checkoutId,order.id,fullyRefunded?'refunded':'paid',refunded,tax-currentTax,shipping,tax,order.test?'shopify_test':'live']);
     if(!physical&&refunded>0)sql.query("UPDATE paid_digital_grants SET status='revoked' WHERE checkout_id=?1",[checkoutId]);
+    queuePaidCollectible(sql,checkoutId);
     return {id:checkoutId,status:fullyRefunded?'refunded':'paid'};
   });
 }

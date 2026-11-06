@@ -99,9 +99,14 @@ export function migrate(): void {
       database.exec(readFileSync(fileURLToPath(new URL('../../sql/007_physical_discount.sql', import.meta.url)), 'utf8'));
       database.prepare('INSERT INTO schema_migrations(version) VALUES(7)').run();
     }
+    if (!database.prepare('SELECT 1 FROM schema_migrations WHERE version = 8').get()) {
+      database.exec(readFileSync(fileURLToPath(new URL('../../sql/008_collectibles.sql', import.meta.url)), 'utf8'));
+      database.prepare('INSERT INTO schema_migrations(version) VALUES(8)').run();
+    }
+
   }).immediate();
 }
 
 export function healthySchema(): boolean {
-  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 7').get());
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 8').get());
 }

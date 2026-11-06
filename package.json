@@ -19,27 +19,34 @@
     "creator:agent": "tsx scripts/creator-agent.ts",
     "pricing:verify-cost": "tsx scripts/verify-variant-cost.ts",
     "test": "tsx scripts/prepare-test-db.ts && vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "nft:compile": "node scripts/compile-receipt.mjs",
+    "nft:deploy:sepolia": "node scripts/deploy-receipt.mjs",
+    "nft:receipts": "tsx scripts/nft-receipts.ts"
   },
   "dependencies": {
     "@raidguild/brand-system": "file:vendor/raidguild-brand-system-0.1.0-dev.sha19e4af6.tgz",
     "@tailwindcss/postcss": "^4.3.4",
     "better-sqlite3": "12.4.1",
+    "htmlparser2": "10.1.0",
     "jose": "^6.1.0",
     "next": "^16.4.5",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "htmlparser2": "10.1.0",
+    "sharp": "0.35.5",
     "tailwindcss": "^4.3.4",
+    "viem": "2.57.16",
     "zod": "^4.1.12"
   },
   "devDependencies": {
+    "@openzeppelin/contracts": "5.7.0",
     "@playwright/test": "^1.64.1",
     "@types/better-sqlite3": "7.6.13",
     "@types/node": "^22.18.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "dotenv": "^18.0.9",
+    "solc": "0.8.30",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"

@@ -94,3 +94,8 @@ h3 { font-size:24px; font-weight:800; }
 .developer-docs th, .developer-docs td { padding: .65rem 1rem .65rem 0; vertical-align: top; border-bottom: 1px solid var(--border, #9aa8a2); }
 .developer-docs th:first-child, .developer-docs td:first-child { width: 40%; }
 .developer-docs code { overflow-wrap: anywhere; word-break: break-word; }
+
+.nft-option { border-top: 1px solid #9aa8a2; padding: 1rem 0; }
+.nft-option summary { cursor: pointer; font-weight: 600; margin-bottom: .75rem; }
+.nft-option label { display: block; }
+.nft-option input[type=checkbox] { width: auto; margin-right: .5rem; }
