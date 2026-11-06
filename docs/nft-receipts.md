@@ -6,6 +6,41 @@ One optional ERC-721 per paid single-item checkout. No free-claim mints, no wall
 
 Use a dedicated minting EOA funded with **Sepolia ETH**, plus a distinct external administrator address (a controlled wallet/multisig). The app must not hold the administrator key. Never paste keys into chat or a command argument. The deployer can be the minter EOA while assigning the administrator role to the separate admin address.
 
+### 1. Create the minting account and private key
+
+Run this yourself in a private terminal, outside this chat:
+
+```bash
+cast wallet new
+```
+
+This prints a newly generated Ethereum address and its private key. Save both in your password manager or another secure location. Do not paste the private key into chat, commit it, or put it in a command argument. Use the printed address as `NFT_MINTER_ADDRESS` below.
+
+If you prefer an encrypted local keystore instead:
+
+```bash
+mkdir -p ~/.foundry/keystores
+cast wallet new ~/.foundry/keystores raidguild-commerce-minter
+```
+
+Choose a strong keystore password when prompted and save it securely. When the later deployment/Railway steps need the raw private key, you can reveal it in your private terminal with:
+
+```bash
+cast wallet decrypt-keystore raidguild-commerce-minter
+```
+
+That command prompts for the keystore password and displays the key locally. Do not run either key-generating or key-revealing command through this chat.
+
+### 2. Fund it and choose the administrator
+
+Send **Sepolia test ETH** to the new minter address using a Sepolia faucet or another Sepolia wallet. Mainnet ETH does not fund the Sepolia balance. The minter can also pay for the initial contract deployment, so its Sepolia balance must cover deployment plus later mints.
+
+Choose a **different**, externally controlled wallet or multisig address for `NFT_ADMIN_ADDRESS`. Its private key stays outside the app. If using the minter as the deployer, enter the same newly generated minter private key at the later hidden deployer-key prompt; the contract still assigns administration to the separate admin address.
+
+Obtain a Sepolia RPC URL from your RPC provider before continuing.
+
+### 3. Compile and deploy the receipt contract
+
 From the repository in Bash, user-run only:
 
 ```bash
@@ -24,6 +59,8 @@ unset NFT_DEPLOYER_PRIVATE_KEY
 ```
 
 This script verifies Sepolia, shows estimated deployment gas and asks you to type `DEPLOY SEPOLIA` before broadcasting. It prints the deployed contract address. Keep it. If deployment times out, inspect the printed transaction before attempting another deployment.
+
+### 4. Configure Railway
 
 Configure the existing Railway service with non-secret values (replace the contract address):
 
