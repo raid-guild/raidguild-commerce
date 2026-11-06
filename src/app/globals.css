@@ -89,3 +89,8 @@ h3 { font-size:24px; font-weight:800; }
 .catalog-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 20px 0 28px; }
 .catalog-filters .field { min-width: 180px; flex: 1; }
 .catalog-filters .field:first-child { flex: 2; }
+
+.developer-docs table { width: 100%; border-collapse: collapse; text-align: left; }
+.developer-docs th, .developer-docs td { padding: .65rem 1rem .65rem 0; vertical-align: top; border-bottom: 1px solid var(--border, #9aa8a2); }
+.developer-docs th:first-child, .developer-docs td:first-child { width: 40%; }
+.developer-docs code { overflow-wrap: anywhere; word-break: break-word; }
