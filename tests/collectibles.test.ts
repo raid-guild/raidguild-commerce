@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import {NextRequest} from 'next/server';
 import {GET,POST,DELETE} from '../src/app/api/v1/[...path]/route';
 import {afterEach,describe,it,expect,vi} from 'vitest';
@@ -66,6 +67,18 @@ describe('optional collectible ownership and privacy',()=>{
   expect((await GET(req('GET'),ctx)).status).toBe(200);
   expect((await DELETE(req('DELETE'),ctx)).status).toBe(200);
   expect(collectibleView(id).receipt?.status).toBe('cancelled');
+ });
+
+ it('upgrades an existing v8 receipt without losing issuance data',()=>{
+  const sql=new Database(':memory:');sql.exec("CREATE TABLE checkout_attempts(id TEXT PRIMARY KEY); INSERT INTO checkout_attempts VALUES ('old-checkout');");
+  sql.exec(readFileSync('sql/008_collectibles.sql','utf8'));
+  sql.prepare("INSERT INTO collectible_receipts(id,checkout_id,public_id,recipient,disclaimer_version,metadata,token_uri,artwork_path,artwork_sha256) VALUES('old','old-checkout','public','recipient','v1','{}','uri','path','hash')").run();
+  sql.prepare("INSERT INTO collectible_transactions(id,receipt_id,chain_id,signer,nonce,tx_hash,raw_transaction,status) VALUES('tx','old',11155111,'signer',0,'txhash','raw','signed')").run();
+  sql.exec(readFileSync('sql/009_collectible_immutability.sql','utf8'));
+  expect(()=>sql.prepare("UPDATE collectible_receipts SET metadata='changed' WHERE id='old'").run()).toThrow('COLLECTIBLE_ISSUANCE_IMMUTABLE');
+  expect(()=>sql.prepare("DELETE FROM collectible_transactions WHERE id='tx'").run()).toThrow('COLLECTIBLE_TRANSACTION_HISTORY_IMMUTABLE');
+  sql.prepare("UPDATE collectible_receipts SET status='broadcast' WHERE id='old'").run();
+  expect((sql.prepare("SELECT token_uri FROM collectible_receipts WHERE id='old'").get() as any).token_uri).toBe('uri');sql.close();
  });
 
 });

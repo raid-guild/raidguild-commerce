@@ -104,9 +104,14 @@ export function migrate(): void {
       database.prepare('INSERT INTO schema_migrations(version) VALUES(8)').run();
     }
 
+    if (!database.prepare('SELECT 1 FROM schema_migrations WHERE version = 9').get()) {
+      database.exec(readFileSync(fileURLToPath(new URL('../../sql/009_collectible_immutability.sql', import.meta.url)), 'utf8'));
+      database.prepare('INSERT INTO schema_migrations(version) VALUES(9)').run();
+    }
+
   }).immediate();
 }
 
 export function healthySchema(): boolean {
-  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 8').get());
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 9').get());
 }

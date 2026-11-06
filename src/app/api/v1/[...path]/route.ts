@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import * as collectibles from '@/lib/collectibles';
 import {readFile} from 'node:fs/promises';
 import { NextRequest } from 'next/server';
@@ -46,7 +47,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='GET'&&p[0]==='collectibles'&&p[1]&&['metadata','artwork'].includes(p[2])&&!p[3]){
     const row=collectibles.publicCollectible(p[1]);
     if(p[2]==='metadata')return Response.json(JSON.parse(row.metadata),{headers:{'Cache-Control':'public,max-age=31536000,immutable'}});
-    const bytes=await readFile(row.artwork_path);
+    const bytes=await readFile(row.artwork_path);if(createHash('sha256').update(bytes).digest('hex')!==row.artwork_sha256)throw new HttpError(503,'COLLECTIBLE_ARTWORK_INTEGRITY_ERROR');
     return new Response(new Uint8Array(bytes),{headers:{'Content-Type':'image/png','Cache-Control':'public,max-age=31536000,immutable','X-Content-Type-Options':'nosniff'}});
   }
   if(method==='GET'&&p.join('/')==='config') return json(publicConfig());

@@ -49,6 +49,9 @@ describe('real local Ethereum collectible contract and worker',()=>{
   await collectibleTick({chain:delayed,recheck:async()=>{}});expect(collectibleView(checkoutId).receipt?.status).toBe('confirmed');
   const row=db().query('SELECT * FROM collectible_receipts WHERE checkout_id=?1',[checkoutId]).rows[0];
   const tokenURI=await client.readContract({address:contract,abi:artifact.abi,functionName:'tokenURI',args:[BigInt(row.public_id)]});expect(tokenURI).toBe(row.token_uri);
+  expect(()=>db().query("UPDATE collectible_receipts SET metadata='{}' WHERE id=?1",[row.id])).toThrow('COLLECTIBLE_ISSUANCE_IMMUTABLE');
+  expect(()=>db().query("UPDATE collectible_receipts SET artwork_path='/tmp/changed.png' WHERE id=?1",[row.id])).toThrow('COLLECTIBLE_ISSUANCE_IMMUTABLE');
+  expect(()=>db().query("UPDATE collectible_transactions SET raw_transaction='0x00' WHERE receipt_id=?1",[row.id])).toThrow('COLLECTIBLE_SIGNED_BYTES_IMMUTABLE');
   expect(db().query('SELECT * FROM collectible_transactions WHERE receipt_id=?1',[row.id]).rows).toHaveLength(1);
   db().query("UPDATE checkout_attempts SET status='refunded',refunded_minor=500 WHERE id=?1",[checkoutId]);queuePaidCollectible(db(),checkoutId);expect(collectibleView(checkoutId).receipt?.status).toBe('confirmed');
   expect(()=>tx(sql=>optInCollectible(sql,{kind:'guest',key:row.actor_key,roles:[],scopes:[]},checkoutId,{}))).toThrow();
