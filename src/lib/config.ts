@@ -47,14 +47,14 @@ const physicalProducts:Record<string,string>={
   'gid://shopify/Product/15469868089476':'Contrado onesie',
   'gid://shopify/Product/15469971701892':'Lulu guide',
 };
-export function physicalTestEvidence(productId:string):{provider:string;holdReference:string;shippingReference:string}|null{
+export function physicalTestEvidence(productId:string):{provider:string;holdReference:string;shippingReference:string|null}|null{
   if(!physicalProducts[productId])return null;
   let rows:unknown;
   try{rows=JSON.parse(process.env.PHYSICAL_TEST_PRODUCT_EVIDENCE||'{}')}catch{return null}
   if(!rows||typeof rows!=='object'||Array.isArray(rows))return null;
   const value=(rows as Record<string,any>)[productId];
-  if(!value||value.provider!==physicalProducts[productId]||typeof value.holdReference!=='string'||!value.holdReference.trim()||typeof value.shippingReference!=='string'||!value.shippingReference.trim())return null;
-  return {provider:value.provider,holdReference:value.holdReference.trim(),shippingReference:value.shippingReference.trim()};
+  if(!value||value.provider!==physicalProducts[productId]||typeof value.holdReference!=='string'||!value.holdReference.trim())return null;
+  return {provider:value.provider,holdReference:value.holdReference.trim(),shippingReference:typeof value.shippingReference==='string'&&value.shippingReference.trim()?value.shippingReference.trim():null};
 }
 export function physicalTestCheckoutReadiness(productId?:string):string[]{
   const reasons:string[]=[];
@@ -64,6 +64,6 @@ export function physicalTestCheckoutReadiness(productId?:string):string[]{
   if(!adminConfigured())reasons.push('SHOPIFY_ADMIN_NOT_CONFIGURED');
   if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
   if(productId&&!physicalProducts[productId])reasons.push('PHYSICAL_PRODUCT_NOT_ALLOWED');
-  if(productId&&!physicalTestEvidence(productId))reasons.push('PROVIDER_HOLD_OR_SHIPPING_UNVERIFIED');
+  if(productId&&!physicalTestEvidence(productId))reasons.push('PROVIDER_HOLD_UNVERIFIED');
   return reasons;
 }

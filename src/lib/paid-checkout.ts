@@ -40,7 +40,7 @@ async function beginCheckout(a:Actor,quoteId:string,email:string,physical:boolea
     if(initial.status!=='ready_physical_test'||initial.snapshot?.checkoutMode!=='shopify_test')throw new HttpError(404,'QUOTE_NOT_FOUND');
     const gate=physicalTestCheckoutReadiness(initial.product_id);if(gate.length)throw new HttpError(503,gate[0]);
     const evidence=physicalTestEvidence(initial.product_id)!;
-    if(initial.snapshot.provider!==evidence.provider||initial.snapshot.holdReference!==evidence.holdReference||initial.snapshot.shippingReference!==evidence.shippingReference)throw new HttpError(409,'PHYSICAL_EVIDENCE_CHANGED');
+    if(initial.snapshot.provider!==evidence.provider||initial.snapshot.holdReference!==evidence.holdReference)throw new HttpError(409,'PROVIDER_HOLD_CHANGED');
     const product=await shopifyProduct(initial.product_id);
     await assertBoundProductCurrent(product.id);
     const variant=product.body.variants.find(v=>v.id===initial.variant_id);
@@ -94,8 +94,7 @@ async function assertPhysicalRecoveryReady(row:any):Promise<void>{
   await verifyPhysicalVariant(row.variant_id,row.product_id,retail);
   // Existing full-retail drafts predate verified cost snapshots and remain
   // recoverable after exact Shopify readback. New drafts require current proof.
-  if(!row.product_snapshot?.costFingerprint){
-    if(row.product_snapshot?.discountMinor||retail!==row.amount_minor)throw new HttpError(409,'PHYSICAL_PRICE_CHANGED');
+  if(!row.product_snapshot?.discountMinor&&retail===row.amount_minor){
     return;
   }
   const userId=row.user_id as string|null;
@@ -107,7 +106,7 @@ async function assertPhysicalRecoveryReady(row:any):Promise<void>{
 export async function recoverCheckout(a:Actor,checkoutId:string,input:{action:'retry_predraft'|'bind_draft';draftId?:string}){
   if(a.kind!=='user'||!a.roles.includes('finance_preparer'))throw new HttpError(403,'FINANCE_ROLE_REQUIRED');
   const row=db().query('SELECT * FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
-  if(row?.product_kind==='physical'){await assertBoundProductCurrent(row.product_id);const reasons=physicalTestCheckoutReadiness(row.product_id);if(reasons.length)throw new HttpError(503,reasons[0]);const evidence=physicalTestEvidence(row.product_id);if(!evidence||row.product_snapshot?.holdReference!==evidence.holdReference||row.product_snapshot?.shippingReference!==evidence.shippingReference)throw new HttpError(409,'PHYSICAL_EVIDENCE_CHANGED');}
+  if(row?.product_kind==='physical'){await assertBoundProductCurrent(row.product_id);const reasons=physicalTestCheckoutReadiness(row.product_id);if(reasons.length)throw new HttpError(503,reasons[0]);const evidence=physicalTestEvidence(row.product_id);if(!evidence||row.product_snapshot?.provider!==evidence.provider||row.product_snapshot?.holdReference!==evidence.holdReference)throw new HttpError(409,'PROVIDER_HOLD_CHANGED');}
   if(row?.shopify_draft_id&&(input.action==='retry_predraft'||input.action==='bind_draft'&&input.draftId===row.shopify_draft_id)){
     if(row.product_kind==='physical'&&['pending','needs_review'].includes(row.status))await assertPhysicalRecoveryReady(row);
     if(row.status==='pending'&&!row.invoice_url)return await reconcileCheckout(checkoutId);

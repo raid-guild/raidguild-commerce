@@ -32,10 +32,11 @@ export function financeOverview(a:Actor){
 }
 export function financeExceptions(){
   const missingFees=db().query("SELECT c.id checkout_id,'PAYMENT_FEE_MISSING' code FROM checkout_attempts c WHERE c.status IN ('paid','refunded') AND NOT EXISTS(SELECT 1 FROM commerce_costs x WHERE x.checkout_id=c.id AND x.category='payment_fee' AND x.status='verified')").rows;
+  const physicalEvidence=db().query("SELECT id checkout_id,'SUPPLIER_COST_UNVERIFIED' code FROM checkout_attempts WHERE product_kind='physical' AND checkout_mode='shopify_test' AND status IN ('pending','paid','refunded','needs_review') AND COALESCE(json_extract(product_snapshot,'$.costVerified'),0)<>1 UNION ALL SELECT id checkout_id,'BUYER_SHIPPING_UNVERIFIED' code FROM checkout_attempts WHERE product_kind='physical' AND checkout_mode='shopify_test' AND status IN ('pending','paid','refunded','needs_review') AND COALESCE(json_extract(product_snapshot,'$.buyerShippingVerified'),0)<>1").rows;
   const unverified=db().query("SELECT checkout_id,'COST_UNVERIFIED' code FROM commerce_costs WHERE status='unverified'").rows;
   const checkouts=db().query("SELECT id checkout_id,'CHECKOUT_NEEDS_REVIEW' code FROM checkout_attempts WHERE status='needs_review'").rows;
   const webhooks=db().query("SELECT delivery_id webhook_id,'WEBHOOK_NEEDS_REVIEW' code FROM shopify_webhook_inbox WHERE status='needs_review'").rows;
-  return [...missingFees,...unverified,...checkouts,...webhooks];
+  return [...missingFees,...physicalEvidence,...unverified,...checkouts,...webhooks];
 }
 export function enterCost(a:Actor,input:Record<string,unknown>){
   const user=requireFinance(a,'finance_preparer');
