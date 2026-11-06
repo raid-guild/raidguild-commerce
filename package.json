@@ -17,6 +17,7 @@
     "creator:agreement": "tsx scripts/creator-agreement.ts",
     "creator:manager": "tsx scripts/creator-manager-role.ts",
     "creator:agent": "tsx scripts/creator-agent.ts",
+    "pricing:verify-cost": "tsx scripts/verify-variant-cost.ts",
     "test": "tsx scripts/prepare-test-db.ts && vitest run",
     "test:e2e": "playwright test"
   },

@@ -7,6 +7,7 @@ import { type Actor, HttpError, id, requireUser } from './security';
 import { shopifyProduct, type ShopifyProduct } from './shopify';
 import { paidCheckoutReadiness, physicalTestCheckoutReadiness, physicalTestEvidence } from './config';
 import { assertBoundProductCurrent } from './creator';
+import { physicalPrice } from './physical-price';
 
 export const FIELD_GUIDE_ID = 'rg:digital:field-guide-pdf';
 export const FIELD_GUIDE_SLUG = 'raidguild-field-guide-pdf';
@@ -123,9 +124,10 @@ export async function createQuote(a:Actor,input:unknown) {
   if(body.checkoutIntent==='shopify_test'){
     const reasons=physicalTestCheckoutReadiness(product.id);
     const evidence=physicalTestEvidence(product.id);
-    const status=reasons.length?'physical_test_unavailable':'ready_physical_test';
-    const quote={id:id('quo'),productId:product.id,variantId:variant.id,baseMinor:variant.priceMinor,requestedMinor:null,discountBps:0,finalMinor:variant.priceMinor,status,reason:reasons[0]||null,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS,checkoutMode:'shopify_test',simulation:true};
-    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,?5,'USD',?6,NULL,0,NULL,?7,?8,?9,?10,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,product.id,variant.id,variant.priceMinor,variant.priceMinor,status,quote.reason,{checkoutMode:'shopify_test',provider:evidence?.provider||null,holdReference:evidence?.holdReference||null,shippingReference:evidence?.shippingReference||null,productTitle:product.body.title,variantTitle:variant.title}]));
+    const price=physicalPrice(a,product.id,variant.id,variant.priceMinor,'shopify_test');
+    const status=reasons.length?'physical_test_unavailable':price.status;
+    const quote={id:id('quo'),productId:product.id,variantId:variant.id,baseMinor:variant.priceMinor,requestedMinor:null,discountBps:price.discountBps,discountMinor:price.discountMinor,finalMinor:status==='ready_physical_test'?price.finalMinor:null,status,reason:reasons[0]||price.reason,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS,checkoutMode:'shopify_test',simulation:true,tier:price.tier,floorApplied:price.floorApplied};
+    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,?5,'USD',?6,NULL,?7,NULL,?8,?9,?10,?11,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,product.id,variant.id,variant.priceMinor,price.discountBps,quote.finalMinor,status,quote.reason,{checkoutMode:'shopify_test',provider:evidence?.provider||null,holdReference:evidence?.holdReference||null,shippingReference:evidence?.shippingReference||null,productTitle:product.body.title,variantTitle:variant.title,costFingerprint:price.costFingerprint,tier:price.tier,retailMinor:variant.priceMinor,discountMinor:price.discountMinor,floorApplied:price.floorApplied}]));
     return quote;
   }
   if(body.checkoutIntent!==undefined)throw new HttpError(422,'INVALID_CHECKOUT_INTENT');
