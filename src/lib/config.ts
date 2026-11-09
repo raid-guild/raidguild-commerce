@@ -43,6 +43,7 @@ export function paidCheckoutReadiness():string[]{
 
 const physicalProducts:Record<string,string>={
   'gid://shopify/Product/15469758873732':'Printful polo',
+  'gid://shopify/Product/15478713417860':'Printful pint glass',
   'gid://shopify/Product/15469772210308':'Printful hoodie',
   'gid://shopify/Product/15469868089476':'Contrado onesie',
   'gid://shopify/Product/15469971701892':'Lulu guide',
