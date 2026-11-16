@@ -35,7 +35,7 @@ pnpm dev
 
 For the local demo publication worker, start another terminal with the same environment and run `pnpm worker`. Open `http://127.0.0.1:3310`. Demo checkout and delivery are simulated and never contact Shopify, Printful or a processor.
 
-The public catalog supports `q`, `type=physical|digital`, and `sort=title|price_asc|price_desc`, for example `/api/v1/catalog/products?q=comic&type=physical`. The storefront exposes the same search, type and sort choices. These filters are applied to the small catalog returned by the selected provider; they do not need a separate search service.
+The public catalog supports `q`, `category=apparel|drinkware|books-zines|desk-objects`, `type=physical|digital`, and `sort=title|price_asc|price_desc`, for example `/api/v1/catalog/products?q=comic&type=physical`. The storefront exposes the same search, type and sort choices. These filters are applied to the small catalog returned by the selected provider; they do not need a separate search service.
 
 ## Verify
 

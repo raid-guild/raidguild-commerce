@@ -100,9 +100,10 @@ for(const [path,methods] of Object.entries(paths))for(const [method,operation] o
  if(path.startsWith('/api/v1/digital/')||path.startsWith('/api/v1/physical/')||path==='/api/v1/pricing/quotes')operation.description=[operation.description,'Cookie-bound ownership applies. Guest writes require the anonymous session cookie from GET /api/v1/me. Shopify payment completion is a human action; runtime configuration controls availability.'].filter(Boolean).join(' ');
 }
 const query=(name:string,schema:object)=>({name,in:'query',required:false,schema});
-paths['/api/v1/catalog/products'].get.parameters=[query('q',{type:'string',maxLength:100}),query('type',{type:'string',enum:['all','physical','digital'],default:'all'}),query('sort',{type:'string',enum:['default','title','price_asc','price_desc'],default:'default'})];
+paths['/api/v1/catalog/products'].get.parameters=[query('q',{type:'string',maxLength:100}),query('category',{type:'string',enum:['all','apparel','drinkware','books-zines','desk-objects'],default:'all'}),query('type',{type:'string',enum:['all','physical','digital'],default:'all'}),query('sort',{type:'string',enum:['default','title','price_asc','price_desc'],default:'default'})];
 for(const path of ['/api/v1/creator/submissions','/api/v1/creator/manage/review'])paths[path].get.parameters=[query('limit',{type:'integer',minimum:1,maximum:100,default:50}),query('offset',{type:'integer',minimum:0,default:0})];
 const schemas=spec.components.schemas as Record<string,any>;
+schemas.CatalogProduct.properties.category={type:['string','null'],enum:['apparel','drinkware','books-zines','desk-objects',null],description:'Store editorial category. Unmapped products are null and remain visible under All products.'};
 const string=(minLength=1,maxLength=500)=>({type:'string',minLength,maxLength});
 const money={type:'integer',minimum:0,maximum:10000000,description:'USD minor units'};
 const body=schemas.CreatorSubmissionBody;body.additionalProperties=false;

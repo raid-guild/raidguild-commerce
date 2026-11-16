@@ -12,6 +12,7 @@ import * as paid from '@/lib/paid-checkout';
 import * as finance from '@/lib/finance';
 import * as creator from '@/lib/creator';
 import { after } from 'next/server';
+import { CATALOG_CATEGORIES, withCategory, type CatalogCategory } from '@/lib/catalog-category';
 
 export const runtime='nodejs';
 type Ctx={params:Promise<{path:string[]}>};
@@ -22,14 +23,15 @@ function financeWrite<T>(req:Request,a:Awaited<ReturnType<typeof actor>>,op:stri
 function browserMutation(req:Request){ if(!req.headers.get('authorization')) requireOrigin(req); }
 function guestAccess(req:Request){ return req.headers.get('cookie')?.split(';').map(s=>s.trim()).find(s=>s.startsWith('rg_commerce_claim='))?.slice('rg_commerce_claim='.length); }
 function paidAccess(req:Request){return req.headers.get('cookie')?.split(';').map(s=>s.trim()).find(s=>s.startsWith('rg_paid_purchase='))?.slice('rg_paid_purchase='.length);}
-type CatalogItem={body:{title:string;description:string;type:string;priceMinor:number}};
+type CatalogItem={id:string;slug:string;category?:CatalogCategory|null;body:{title:string;description:string;type:string;priceMinor:number}};
 function filteredCatalog<T extends CatalogItem>(items:T[],url:string):T[]{
   const params=new URL(url).searchParams;
   const q=(params.get('q')||'').trim().toLocaleLowerCase();
   const type=params.get('type')||'all';
+  const category=params.get('category')||'all';
   const sort=params.get('sort')||'default';
-  if(q.length>100||!['all','physical','digital'].includes(type)||!['default','title','price_asc','price_desc'].includes(sort))throw new HttpError(422,'INVALID_CATALOG_FILTER');
-  const result=items.filter(item=>(type==='all'||item.body.type===type)&&(!q||`${item.body.title} ${item.body.description}`.toLocaleLowerCase().includes(q)));
+  if(q.length>100||!['all','physical','digital'].includes(type)||!['all',...CATALOG_CATEGORIES.map(item=>item.id)].includes(category)||!['default','title','price_asc','price_desc'].includes(sort))throw new HttpError(422,'INVALID_CATALOG_FILTER');
+  const result=items.filter(item=>(type==='all'||item.body.type===type)&&(category==='all'||item.category===category)&&(!q||`${item.body.title} ${item.body.description}`.toLocaleLowerCase().includes(q)));
   if(sort==='title')result.sort((a,b)=>a.body.title.localeCompare(b.body.title));
   if(sort==='price_asc')result.sort((a,b)=>a.body.priceMinor-b.body.priceMinor);
   if(sort==='price_desc')result.sort((a,b)=>b.body.priceMinor-a.body.priceMinor);
@@ -58,14 +60,14 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
       try{const products=await shopifyCatalog();const visible=await Promise.all(products.map(item=>creator.catalogVisible(item.id)));items=products.filter((_,index)=>visible[index]);}catch(e){if(!pricing.digitalPocEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
     }else items=d.catalog() as CatalogItem[];
     if(pricing.digitalPocEnabled())items.push(pricing.fieldGuideProduct());
-    return json({items:filteredCatalog(items,req.url),degraded});
+    return json({items:filteredCatalog(items.map(withCategory),req.url),degraded});
   }
   if(method==='GET'&&p[0]==='catalog'&&p[1]==='products'&&p[2]) {
     const identifier=p[2]==='gid:'&&p[3]==='shopify'?`gid://${p.slice(3).join('/')}`:p.slice(2).join('/');
-    if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier))return json(pricing.fieldGuideProduct());
+    if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier))return json(withCategory(pricing.fieldGuideProduct()));
     const product=catalogProvider()==='shopify'?await shopifyProduct(identifier):d.product(identifier);
     if(catalogProvider()==='shopify'&&!await creator.catalogVisible(product.id))throw new HttpError(404,'NOT_FOUND');
-    return json(product);
+    return json(withCategory(product as CatalogItem));
   }
   if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&!creator.creatorEnabled()) throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);

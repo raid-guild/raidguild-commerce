@@ -11,7 +11,7 @@ Use the Commerce origin supplied by the user. Production is https://raidguild-co
 
 Read `/api/v1/config` for enabled capabilities and `/.well-known/openapi.json` for current requests and security requirements. `/developers` is the human guide; `/.well-known/agent.json` is an app-specific directory. `/.well-known/agent-skills/index.json` follows the draft Agent Skills Discovery v0.2 proposal; it does not imply MCP, A2A, or automatic installation.
 
-Public catalog: `GET /api/v1/catalog/products?q=hoodie&type=physical&sort=price_asc`. Search is title/description text, q max 100 characters. Type is all, physical, or digital; sort is default, title, price_asc, or price_desc. Read product detail through `/api/v1/catalog/products/{id}` (URL-encode identifiers). Prices are integer USD minor units; 3500 means $35.
+Public catalog: `GET /api/v1/catalog/products?q=hoodie&category=apparel&type=physical&sort=price_asc`. Search is title/description text, q max 100 characters. Category is all, apparel, drinkware, books-zines, or desk-objects. Type is all, physical, or digital; sort is default, title, price_asc, or price_desc. Read product detail through `/api/v1/catalog/products/{id}` (URL-encode identifiers). Prices are integer USD minor units; 3500 means $35.
 
 ## Authentication
 
