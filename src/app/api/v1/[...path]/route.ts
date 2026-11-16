@@ -13,6 +13,8 @@ import * as finance from '@/lib/finance';
 import * as creator from '@/lib/creator';
 import { after } from 'next/server';
 import { CATALOG_CATEGORIES, withCategory, type CatalogCategory } from '@/lib/catalog-category';
+import {publicProductAllowed} from '@/lib/store-presets';
+import {saveStorefrontSettings,storefrontSettings} from '@/lib/storefront-settings';
 
 export const runtime='nodejs';
 type Ctx={params:Promise<{path:string[]}>};
@@ -23,7 +25,9 @@ function financeWrite<T>(req:Request,a:Awaited<ReturnType<typeof actor>>,op:stri
 function browserMutation(req:Request){ if(!req.headers.get('authorization')) requireOrigin(req); }
 function guestAccess(req:Request){ return req.headers.get('cookie')?.split(';').map(s=>s.trim()).find(s=>s.startsWith('rg_commerce_claim='))?.slice('rg_commerce_claim='.length); }
 function paidAccess(req:Request){return req.headers.get('cookie')?.split(';').map(s=>s.trim()).find(s=>s.startsWith('rg_paid_purchase='))?.slice('rg_paid_purchase='.length);}
-type CatalogItem={id:string;slug:string;category?:CatalogCategory|null;body:{title:string;description:string;type:string;priceMinor:number}};
+function assertPublicProduct(productId:unknown){if(typeof productId==='string'&&!publicProductAllowed(productId))throw new HttpError(404,'NOT_FOUND');}
+function assertPublicQuote(quoteId:unknown){if(typeof quoteId!=='string')return;const row=db().query('SELECT product_id FROM price_quotes WHERE id=?1',[quoteId]).rows[0];if(row)assertPublicProduct(row.product_id);}
+type CatalogItem={id:string;slug:string;category?:CatalogCategory|null;body:{title:string;description:string;type:string;priceMinor:number;image?:string;images?:{url:string}[]}};
 function filteredCatalog<T extends CatalogItem>(items:T[],url:string):T[]{
   const params=new URL(url).searchParams;
   const q=(params.get('q')||'').trim().toLocaleLowerCase();
@@ -37,6 +41,15 @@ function filteredCatalog<T extends CatalogItem>(items:T[],url:string):T[]{
   if(sort==='price_desc')result.sort((a,b)=>b.body.priceMinor-a.body.priceMinor);
   return result;
 }
+async function publicCatalog():Promise<{items:CatalogItem[];degraded:null|{shopifyUnavailable:true;message:string}}>{
+  let items:CatalogItem[]=[];
+  let degraded:null|{shopifyUnavailable:true;message:string}=null;
+  if(catalogProvider()==='shopify'){
+    try{const products=await shopifyCatalog();const visible=await Promise.all(products.map(item=>creator.catalogVisible(item.id)));items=products.filter((item,index)=>visible[index]&&publicProductAllowed(item.id));}catch(e){if(!pricing.digitalPocEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
+  }else items=(d.catalog() as CatalogItem[]).filter(item=>publicProductAllowed(item.id));
+  if(pricing.digitalPocEnabled()&&publicProductAllowed(pricing.FIELD_GUIDE_ID))items.push(pricing.fieldGuideProduct());
+  return {items:items.map(withCategory),degraded};
+}
 async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const p=(await ctx.params).path, method=req.method;
   const path=p.join('/');
@@ -45,7 +58,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const creatorMutation=creator.creatorEnabled()&&p[0]==='creator'&&['POST','PATCH'].includes(method);
   const collectibleMutation=['POST','DELETE'].includes(method)&&p[0]==='checkouts'&&p[2]==='collectible'&&!p[3];
   const portalLogout=method==='POST'&&path==='session/logout';
-  if(method!=='GET'&&!(collectibleMutation||creatorMutation||pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation)||creator.creatorEnabled()&&portalLogout||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
+  if(method!=='GET'&&!(collectibleMutation||creatorMutation||method==='PATCH'&&path==='manage/storefront'||pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation)||creator.creatorEnabled()&&portalLogout||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
   if(method==='GET'&&p[0]==='collectibles'&&p[1]&&['metadata','artwork'].includes(p[2])&&!p[3]){
     const row=collectibles.publicCollectible(p[1]);
     if(p[2]==='metadata')return Response.json(JSON.parse(row.metadata),{headers:{'Cache-Control':'public,max-age=31536000,immutable'}});
@@ -53,25 +66,32 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     return new Response(new Uint8Array(bytes),{headers:{'Content-Type':'image/png','Cache-Control':'public,max-age=31536000,immutable','X-Content-Type-Options':'nosniff'}});
   }
   if(method==='GET'&&p.join('/')==='config') return json(publicConfig());
+  if(method==='GET'&&path==='storefront'){const state=storefrontSettings();const {items}=await publicCatalog();return json({...state,slots:state.slots.flatMap(slot=>{const product=items.find(item=>item.id===slot.productId);if(!product)return [];const images=[product.body.image,...(product.body.images||[]).map(item=>item.url)];return [{...slot,galleryImageUrl:slot.galleryImageUrl&&images.includes(slot.galleryImageUrl)?slot.galleryImageUrl:null}];})});}
   if(method==='GET'&&p.join('/')==='catalog/products') {
-    let items:CatalogItem[]=[];
-    let degraded:null|{shopifyUnavailable:true;message:string}=null;
-    if(catalogProvider()==='shopify'){
-      try{const products=await shopifyCatalog();const visible=await Promise.all(products.map(item=>creator.catalogVisible(item.id)));items=products.filter((_,index)=>visible[index]);}catch(e){if(!pricing.digitalPocEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
-    }else items=d.catalog() as CatalogItem[];
-    if(pricing.digitalPocEnabled())items.push(pricing.fieldGuideProduct());
-    return json({items:filteredCatalog(items.map(withCategory),req.url),degraded});
+    const {items,degraded}=await publicCatalog();
+    return json({items:filteredCatalog(items,req.url),degraded});
   }
   if(method==='GET'&&p[0]==='catalog'&&p[1]==='products'&&p[2]) {
     const identifier=p[2]==='gid:'&&p[3]==='shopify'?`gid://${p.slice(3).join('/')}`:p.slice(2).join('/');
-    if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier))return json(withCategory(pricing.fieldGuideProduct()));
+    if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier)){if(!publicProductAllowed(pricing.FIELD_GUIDE_ID))throw new HttpError(404,'NOT_FOUND');return json(withCategory(pricing.fieldGuideProduct()));}
     const product=catalogProvider()==='shopify'?await shopifyProduct(identifier):d.product(identifier);
+    if(!publicProductAllowed(product.id))throw new HttpError(404,'NOT_FOUND');
     if(catalogProvider()==='shopify'&&!await creator.catalogVisible(product.id))throw new HttpError(404,'NOT_FOUND');
     return json(withCategory(product as CatalogItem));
   }
-  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&!creator.creatorEnabled()) throw new HttpError(404,'PREVIEW_ONLY');
+  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&!creator.creatorEnabled()&&path!=='manage/storefront') throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);
   if(method!=='GET') browserMutation(req);
+  if(path==='manage/storefront'){
+    if(a.kind!=='user'||!a.roles.includes('manager'))throw new HttpError(403,'MANAGER_REQUIRED');
+    if(method==='GET')return json(storefrontSettings());
+    if(method==='PATCH'){
+      const input=await body(req);
+      const products=Array.isArray(input?.slots)&&input.slots.length?(await publicCatalog()).items:[];
+      const out=d.idem(a,'storefront.features.update',key(req),input,sql=>({status:200,data:saveStorefrontSettings(sql,a,input,products)}));
+      return json(out.data,out.status);
+    }
+  }
   if(p[0]==='checkouts'&&p[1]&&p[2]==='collectible'&&!p[3]){
     const proof={anonymous:anonymousToken(req),paid:paidAccess(req)};
     collectibles.requireCollectibles();collectibles.ownedCheckout(a,p[1],proof);
@@ -99,13 +119,13 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     if(method==='POST'&&p[1]==='bindings'&&p[2]&&p[3]==='quarantine'){const out=d.idem(a,'creator.binding.quarantine',key(req),{id:p[2],input},sql=>({status:200,data:creator.quarantineBinding(a,p[2],input,sql)}));return json(out.data,out.status);}
     throw new HttpError(404,'NOT_FOUND');
   }
-  if(method==='POST'&&path==='pricing/quotes') return json(await pricing.createQuote(a,await body(req)),201);
+  if(method==='POST'&&path==='pricing/quotes') {const input=await body(req);assertPublicProduct(input.productId);return json(await pricing.createQuote(a,input),201);}
   if(method==='POST'&&path==='digital/paid-checkouts') {
-    const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');
+    const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');assertPublicQuote(input.quoteId);
     return json(await paid.beginPaidCheckout(a,input.quoteId,input.email),201);
   }
   if(method==='POST'&&path==='physical/test-checkouts'){
-    const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');
+    const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');assertPublicQuote(input.quoteId);
     return json(await paid.beginPhysicalTestCheckout(a,input.quoteId,input.email),201);
   }
   if(method==='GET'&&p[0]==='physical'&&p[1]==='test-checkouts'&&p[2]){
@@ -128,7 +148,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     return json({checkoutId:result.checkoutId},200,{'Set-Cookie':`rg_paid_purchase=${result.access}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${process.env.APP_ORIGIN?.startsWith('https:')?'; Secure':''}`});
   }
   if(method==='POST'&&path==='digital/free-claims') {
-    const input=await body(req); if(typeof input.quoteId!=='string')throw new HttpError(422,'QUOTE_ID_REQUIRED');
+    const input=await body(req); if(typeof input.quoteId!=='string')throw new HttpError(422,'QUOTE_ID_REQUIRED');assertPublicQuote(input.quoteId);
     return json(pricing.freeClaim(a,input.quoteId),201);
   }
   if(method==='GET'&&path==='digital/library') return json({items:[...pricing.digitalLibrary(a),...paid.paidLibrary(a,paidAccess(req))]});
@@ -227,10 +247,10 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     const {cartToken,...safe}=out.data; return json(safe,out.status,{'Set-Cookie':guestCookie(cartToken)});
   }
   if(method==='PATCH'&&p[0]==='carts'&&p[1]) {
-    const input=await body(req); const out=await d.idem(a,'cart.update',key(req),{id:p[1],input},sql=>({status:200,data:d.updateCart(sql,a,p[1],guestToken(req),input.lines)})); return json(out.data,out.status);
+    const input=await body(req);if(Array.isArray(input.lines))for(const line of input.lines)assertPublicProduct(line?.productId);const out=await d.idem(a,'cart.update',key(req),{id:p[1],input},sql=>({status:200,data:d.updateCart(sql,a,p[1],guestToken(req),input.lines)})); return json(out.data,out.status);
   }
   if(method==='POST'&&p.join('/')==='checkouts') {
-    assertDemo(); const input=await body(req); const out=await d.idem(a,'checkout.create',key(req),input,sql=>({status:201,data:d.checkout(sql,a,input.cartId,guestToken(req),input.email)})); return json(out.data,out.status);
+    assertDemo(); const input=await body(req);if(typeof input.cartId==='string'){const cart=db().query('SELECT lines FROM carts WHERE id=?1',[input.cartId]).rows[0];if(cart)for(const line of cart.lines)assertPublicProduct(line.productId);}const out=await d.idem(a,'checkout.create',key(req),input,sql=>({status:201,data:d.checkout(sql,a,input.cartId,guestToken(req),input.email)})); return json(out.data,out.status);
   }
   if(method==='POST'&&p[0]==='demo'&&p[1]==='orders'&&p[2]&&p[3]==='confirm') {
     assertDemo(); const out=await d.idem(a,'payment.demo_confirm',key(req),{orderId:p[2]},sql=>({status:200,data:d.confirmDemoPayment(sql,a,p[2],guestToken(req))})); return json(out.data,out.status);

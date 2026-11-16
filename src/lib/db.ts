@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {RAIDGUILD_FEATURE_IDS,storePreset} from './store-presets';
 
 export type Row = Record<string, any>;
 export type QueryResult = { rows: Row[]; rowCount: number };
@@ -109,9 +110,16 @@ export function migrate(): void {
       database.prepare('INSERT INTO schema_migrations(version) VALUES(9)').run();
     }
 
+    if (!database.prepare('SELECT 1 FROM schema_migrations WHERE version = 10').get()) {
+      database.exec(readFileSync(fileURLToPath(new URL('../../sql/010_storefront_features.sql', import.meta.url)), 'utf8'));
+      database.prepare('INSERT INTO storefront_feature_state(id,initialized,revision) VALUES(1,1,1)').run();
+      if(storePreset().id==='raidguild')for(const [index,productId] of (process.env.CATALOG_PROVIDER==='shopify'?RAIDGUILD_FEATURE_IDS:['demo_hoodie','demo_field-guide','demo_pint-glass']).entries())database.prepare('INSERT INTO storefront_feature_slots(position,product_id) VALUES(?,?)').run(index+1,productId);
+      database.prepare('INSERT INTO schema_migrations(version) VALUES(10)').run();
+    }
+
   }).immediate();
 }
 
 export function healthySchema(): boolean {
-  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 9').get());
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 10').get());
 }

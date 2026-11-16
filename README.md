@@ -4,6 +4,8 @@
 
 An independent RaidGuild Portal commerce module. The Louchi storefront and public API can preview the Shopify catalog; a local demo also exercises creator submissions, manager approval, mock publication, guest purchases and digital entitlements. Shopify remains the source of product price and availability when `CATALOG_PROVIDER=shopify`.
 
+Storefront branding and featured product selection are described in [storefront presets](docs/storefront-presets.md). `STORE_PRESET=raidguild` remains the default; `STORE_PRESET=neutral` starts without Guild merchandise and requires an explicit product allowlist. Managers can edit up to three featured products at `/manage/storefront` after migration 010.
+
 ### Creator submissions in the hosted preview
 
 `ENABLE_CREATOR_SUBMISSIONS=true` enables the separate production creator workflow after migration 006. It uses signed Portal launches, local Commerce manager grants, and an active versioned agreement. A member can save a private physical product draft before agreeing to terms. Submitting it for review requires a fresh Portal member session and the member's own recorded acceptance of the exact active agreement hash. Creator agents may prepare drafts and submit only for the linked, freshly eligible owner with `submissions:write:own` and `submissions:submit`; they cannot accept terms or act as managers. All mutations require `Idempotency-Key` and browser Origin validation.
