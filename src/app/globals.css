@@ -6,6 +6,10 @@
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body { margin:0; background:var(--background); color:var(--foreground); font-family: "Afacad Flux",Arial,sans-serif; }
+html[data-store-theme="custom"] body { font-family:var(--store-font-body,"Afacad Flux",Arial,sans-serif); }
+html[data-store-theme="custom"] h1,html[data-store-theme="custom"] h2,html[data-store-theme="custom"] h3 { font-family:var(--store-font-display,inherit); }
+html[data-store-theme="custom"] .store-intro h1 em { font-family:var(--store-font-display,Georgia,serif); }
+html[data-store-theme="custom"] .eyebrow,html[data-store-theme="custom"] .store-intro-note,html[data-store-theme="custom"] .store-feature-number,html[data-store-theme="custom"] .store-feature-label,html[data-store-theme="custom"] .store-filter-label,html[data-store-theme="custom"] .store-product-kicker,html[data-store-theme="custom"] .store-catalog-count,html[data-store-theme="custom"] .status { font-family:var(--store-font-mono,"Ubuntu Mono",monospace); }
 a { color:inherit; text-decoration:none; }
 button,input,textarea,select { font:inherit; }
 button,a,input,textarea,select { outline-offset:3px; }

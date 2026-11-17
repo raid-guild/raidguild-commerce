@@ -6,6 +6,8 @@ An independent RaidGuild Portal commerce module. The Louchi storefront and publi
 
 Storefront branding and featured product selection are described in [storefront presets](docs/storefront-presets.md). `STORE_PRESET=raidguild` remains the default; `STORE_PRESET=neutral` starts without Guild merchandise and requires an explicit product allowlist. Managers can edit up to three featured products at `/manage/storefront` after migration 010.
 
+For presentation-only branding, set `STORE_THEME_FILE` to a validated version-1 JSON theme; see the [custom theme guide](docs/custom-theme.md) and the bundled neutral example. This does not change the preset's commerce or identity rules.
+
 ### Creator submissions in the hosted preview
 
 `ENABLE_CREATOR_SUBMISSIONS=true` enables the separate production creator workflow after migration 006. It uses signed Portal launches, local Commerce manager grants, and an active versioned agreement. A member can save a private physical product draft before agreeing to terms. Submitting it for review requires a fresh Portal member session and the member's own recorded acceptance of the exact active agreement hash. Creator agents may prepare drafts and submit only for the linked, freshly eligible owner with `submissions:write:own` and `submissions:submit`; they cannot accept terms or act as managers. All mutations require `Idempotency-Key` and browser Origin validation.
