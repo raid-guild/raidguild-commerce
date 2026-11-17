@@ -1,3 +1,4 @@
+import {discountPolicy,identityProvider} from './identity-policy';
 import {collectibleEnabled,collectibleReadiness,COLLECTIBLE_DISCLAIMER,COLLECTIBLE_DISCLAIMER_VERSION} from './collectible-config';
 import { HttpError } from './security';
 import { assetReady, freeClaimReady, trustedPortalLaunchUrl } from './pricing';
@@ -28,7 +29,7 @@ export function assertPreviewReadOnly(): void {
 
 export function publicConfig() {
   const reasons=paidCheckoutReadiness();
-  return { storefront:storePreset(), nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
+  return { storefront:storePreset(),discounts:identityProvider()==='portal'?discountPolicy():{authenticatedBps:0,memberBps:0}, nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: identityProvider()==='portal' && appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
 }
 
 export function paidCheckoutReadiness():string[]{

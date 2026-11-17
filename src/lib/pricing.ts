@@ -1,3 +1,4 @@
+import {buyerDiscount,identityProvider} from './identity-policy';
 import { createHash } from 'node:crypto';
 import { createReadStream, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -13,11 +14,9 @@ export const FIELD_GUIDE_ID = 'rg:digital:field-guide-pdf';
 export const FIELD_GUIDE_SLUG = 'raidguild-field-guide-pdf';
 const DEFAULT_FIELD_GUIDE_SUGGESTED_MINOR = 500;
 const QUOTE_LIFETIME_SECONDS = 600;
-const DISCOUNT_AUTH_BPS = 250;
-const DISCOUNT_MEMBER_BPS = 2500;
 
 export function digitalPocEnabled(): boolean { return process.env.APP_MODE === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true'; }
-export function portalPocEnabled(): boolean { return digitalPocEnabled() && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true'; }
+export function portalPocEnabled(): boolean { return identityProvider()==='portal' && digitalPocEnabled() && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true'; }
 
 export function suggestedMinor():number {
   const configured=process.env.FIELD_GUIDE_SUGGESTED_MINOR;
@@ -28,7 +27,7 @@ export function suggestedMinor():number {
 
 export function trustedPortalLaunchUrl():string|null {
   const raw=process.env.PORTAL_LAUNCH_URL,issuer=process.env.PORTAL_ISSUER;
-  if(!raw||!issuer)return null;
+  if(identityProvider()!=='portal'||!raw||!issuer)return null;
   try {
     const target=new URL(raw),source=new URL(issuer);
     if(target.protocol!=='https:'||source.protocol!=='https:'||target.username||target.password||target.hash||!(target.hostname===source.hostname||target.hostname.endsWith(`.${source.hostname}`)))return null;
@@ -55,8 +54,7 @@ export function fieldGuideProduct() {
 }
 
 export function discountBps(a: Actor): number {
-  if (a.kind !== 'user' || !a.portalAuthenticated) return 0;
-  return a.portalMember ? DISCOUNT_MEMBER_BPS : DISCOUNT_AUTH_BPS;
+  return buyerDiscount(a).bps;
 }
 
 export function floorMinor(productionMinor:number,handlingMinor:number,feeBps:number,feeFixedMinor:number):number {

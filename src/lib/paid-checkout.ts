@@ -100,7 +100,7 @@ async function assertPhysicalRecoveryReady(row:any):Promise<void>{
   }
   const userId=row.user_id as string|null;
   const authenticated=!!userId&&db().query('SELECT 1 FROM sessions WHERE user_id=?1 AND revoked_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND portal_authenticated_until>CURRENT_TIMESTAMP LIMIT 1',[userId]).rowCount>0;
-  const member=authenticated&&db().query('SELECT 1 FROM sessions WHERE user_id=?1 AND revoked_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND portal_member_until>CURRENT_TIMESTAMP LIMIT 1',[userId]).rowCount>0;
+  const member=authenticated&&db().query('SELECT 1 FROM sessions WHERE user_id=?1 AND revoked_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND portal_authenticated_until>CURRENT_TIMESTAMP AND portal_member_until>CURRENT_TIMESTAMP LIMIT 1',[userId]).rowCount>0;
   const buyer:Actor=userId?{kind:'user',key:row.actor_key,userId,roles:[],scopes:[],portalAuthenticated:authenticated,portalMember:member}:{kind:'guest',key:row.actor_key,roles:[],scopes:[]};
   requireCurrentPhysicalPrice(buyer,row.product_id,row.variant_id,retail,'shopify_test',{finalMinor:row.amount_minor,discountBps:row.product_snapshot.discountBps??(row.product_snapshot.tier==='member'?2500:row.product_snapshot.tier==='portal'?250:0),costFingerprint:row.product_snapshot.costFingerprint});
 }

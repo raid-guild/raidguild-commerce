@@ -1,3 +1,4 @@
+import {identityProvider} from './identity-policy';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { jwtVerify } from 'jose';
 import { db, tx, type Sql } from './db';
@@ -42,7 +43,7 @@ export async function actor(req: Request): Promise<Actor> {
   const session = getCookie(req,cookieName);
   if (session) {
     const r = db().query("SELECT s.user_id,s.portal_creator_until,s.portal_authenticated_until,s.portal_member_until,ra.role,ra.source,EXISTS(SELECT 1 FROM external_identities ei WHERE ei.user_id=s.user_id) linked FROM sessions s LEFT JOIN role_assignments ra ON ra.user_id=s.user_id WHERE s.token_hash=?1 AND s.expires_at>CURRENT_TIMESTAMP AND s.revoked_at IS NULL",[hash(session)]);
-    if (r.rowCount) { const roles:string[]=r.rows.filter(row=>row.role && (row.role!=='creator'||row.source==='local'||!row.linked)).map(row=>row.role); const fresh=(value:unknown)=>typeof value==='string'&&new Date(value.replace(' ','T')+'Z').getTime()>Date.now(); if(fresh(r.rows[0].portal_creator_until)&&!roles.includes('creator')) roles.push('creator'); return { key:`user:${r.rows[0].user_id}`, userId:r.rows[0].user_id, roles, scopes:[], kind:'user',portalAuthenticated:fresh(r.rows[0].portal_authenticated_until),portalMember:fresh(r.rows[0].portal_member_until) }; }
+    if (r.rowCount && (!r.rows[0].linked || identityProvider()==='portal')) { const roles:string[]=r.rows.filter(row=>row.role && (row.role!=='creator'||row.source==='local'||!row.linked)).map(row=>row.role); const fresh=(value:unknown)=>typeof value==='string'&&new Date(value.replace(' ','T')+'Z').getTime()>Date.now(); if(fresh(r.rows[0].portal_creator_until)&&!roles.includes('creator')) roles.push('creator'); return { key:`user:${r.rows[0].user_id}`, userId:r.rows[0].user_id, roles, scopes:[], kind:'user',portalAuthenticated:fresh(r.rows[0].portal_authenticated_until),portalMember:fresh(r.rows[0].portal_member_until) }; }
   }
   const anonymous=anonymousToken(req);
   return { key:anonymous?`guest:${hash(anonymous)}`:'guest:uninitialized', roles:[], scopes:[], kind:'guest' };
@@ -60,6 +61,7 @@ export function createSession(sql: Sql, userId: string, portalCreator=false, por
   return raw;
 }
 export async function consumePortalLaunch(raw: string,currentUserId?:string): Promise<string> {
+  if(identityProvider()!=='portal')throw new HttpError(403,'IDENTITY_PROVIDER_DISABLED');
   const issuer = process.env.PORTAL_ISSUER, secret = process.env.PORTAL_LAUNCH_SECRET, audience = process.env.PORTAL_AUDIENCE || 'commerce';
   if (!issuer || !secret) throw new HttpError(503,'PORTAL_NOT_CONFIGURED');
   let payload: Record<string,unknown>;
