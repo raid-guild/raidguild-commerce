@@ -1,3 +1,4 @@
+import {sendTransactionalEmail} from './transactional-email';
 import { queuePaidCollectible } from './collectibles';
 import { fieldGuideProduct } from './pricing';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -315,12 +316,13 @@ export function paidDownload(a:Actor,grantId:string,accessRaw?:string):Response{
 export async function deliverOneReceipt():Promise<boolean>{
   const row=db().query("SELECT * FROM outbox WHERE kind='paid_pdf_receipt' AND processed_at IS NULL ORDER BY created_at LIMIT 1").rows[0];
   if(!row)return false;
-  const key=process.env.SENDGRID_API_KEY,from=process.env.COMMERCE_EMAIL_FROM;
-  if(!key||!from)return false;
   const payload=row.payload as {email:string;url:string;checkoutId:string};
-  let response:Response;
-  try{response=await fetch('https://api.sendgrid.com/v3/mail/send',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({personalizations:[{to:[{email:payload.email}]}],from:{email:from},subject:'Your RaidGuild Field Guide purchase',content:[{type:'text/plain',value:`Thank you for your RaidGuild Field Guide purchase. Open this single-use link to access your PDF: ${payload.url}\n\nPurchase reference: ${payload.checkoutId}`}],tracking_settings:{click_tracking:{enable:false,enable_text:false},open_tracking:{enable:false}}}),signal:AbortSignal.timeout(8000)});}catch{return false;}
-  if(!response.ok)return false;
+  const delivered=await sendTransactionalEmail({
+    to:payload.email,
+    subject:'Your RaidGuild Field Guide purchase',
+    text:`Thank you for your RaidGuild Field Guide purchase. Open this single-use link to access your PDF: ${payload.url}\n\nPurchase reference: ${payload.checkoutId}`,
+  });
+  if(!delivered)return false;
   db().query('UPDATE outbox SET processed_at=CURRENT_TIMESTAMP WHERE id=?1 AND processed_at IS NULL',[row.id]);
   return true;
 }

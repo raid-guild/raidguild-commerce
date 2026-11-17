@@ -3,6 +3,7 @@ import { HttpError } from './security';
 import { assetReady, freeClaimReady, trustedPortalLaunchUrl } from './pricing';
 import { adminConfigured } from './shopify-admin';
 import { creatorEnabled } from './creator';
+import {transactionalEmailReady} from './transactional-email';
 import {storePreset} from './store-presets';
 
 export type AppMode = 'demo' | 'preview';
@@ -37,7 +38,7 @@ export function paidCheckoutReadiness():string[]{
   if(!adminConfigured())reasons.push('SHOPIFY_ADMIN_NOT_CONFIGURED');
   if(!/^gid:\/\/shopify\/ProductVariant\/[1-9][0-9]{0,19}$/.test(process.env.FIELD_GUIDE_SHOPIFY_VARIANT_ID||''))reasons.push('FIELD_GUIDE_VARIANT_NOT_CONFIGURED');
   if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
-  if(!process.env.SENDGRID_API_KEY||!process.env.COMMERCE_EMAIL_FROM)reasons.push('PURCHASE_EMAIL_NOT_CONFIGURED');
+  if(!transactionalEmailReady())reasons.push('PURCHASE_EMAIL_NOT_CONFIGURED');
   if(!assetReady())reasons.push('DIGITAL_ASSET_UNAVAILABLE');
   return reasons;
 }
