@@ -22,4 +22,4 @@ COPY --from=build /app/sql ./sql
 COPY --from=build /app/themes ./themes
 COPY --from=build /app/package.json ./package.json
 EXPOSE 3000
-CMD ["sh", "-c", "node_modules/.bin/tsx scripts/migrate.ts && exec node scripts/start.mjs"]
+CMD ["sh", "-c", "node_modules/.bin/tsx scripts/migrate.ts && if [ \"$SEED_NORTHSTAR_CATALOG\" = true ]; then node_modules/.bin/tsx scripts/seed-northstar.ts || exit 1; fi && exec node scripts/start.mjs"]

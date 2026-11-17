@@ -21,6 +21,9 @@ const byId:Record<string,CatalogCategory> = {
   'demo_field-guide':'books-zines',
   'demo_pint-glass':'drinkware',
   'demo_comic':'books-zines',
+  'preview_notebook':'books-zines',
+  'preview_mug':'drinkware',
+  'preview_planner':'desk-objects',
 };
 
 const bySlug:Record<string,CatalogCategory> = {
