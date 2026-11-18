@@ -5,6 +5,7 @@ export type ProductImage = { url: string; alt: string; width?: number; height?: 
 export type ProductBody = {
   title: string; description: string; descriptionHtml?: string; image: string; images?: ProductImage[];
   details?: { materials?: string; care?: string; sizing?: string; creator?: string; fulfillmentProvider?: string };
+  companion?: { title: string; description?: string; url: string };
   variants?: { id: string; title: string; available: boolean; priceMinor: number; currency: string; image?: ProductImage }[];
 };
 
@@ -42,5 +43,15 @@ export function ProductDescription({body}:{body:ProductBody}) {
     <h2>About this product</h2>
     {body.descriptionHtml?<div className="product-description-rich" dangerouslySetInnerHTML={{__html:body.descriptionHtml}}/>:<p>{body.description}</p>}
     {fields.some(([,value])=>!!value)&&<dl className="product-facts">{fields.filter(([,value])=>!!value).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+  </section>;
+}
+
+export function ProductCompanion({body}:{body:ProductBody}) {
+  if (!body.companion) return null;
+  return <section className="product-companion panel" aria-label="Companion app">
+    <span className="eyebrow">Companion app</span>
+    <h2>{body.companion.title}</h2>
+    {body.companion.description&&<p>{body.companion.description}</p>}
+    <a href={body.companion.url} target="_blank" rel="noopener noreferrer">Open companion app ↗</a>
   </section>;
 }

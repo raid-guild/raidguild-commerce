@@ -8,6 +8,7 @@ import { createQuote, floorMinor } from '../src/lib/pricing';
 import { physicalPrice } from '../src/lib/physical-price';
 import { beginPhysicalTestCheckout, checkoutStatus, reconcileCheckout, recoverCheckout, requestPurchaseProof } from '../src/lib/paid-checkout';
 import { canonicalHash, hash, type Actor } from '../src/lib/security';
+import { financeExceptions } from '../src/lib/finance';
 import { GET as apiGet } from '../src/app/api/v1/[...path]/route';
 
 const productId='gid://shopify/Product/15469758873732';
@@ -56,21 +57,37 @@ describe('physical test checkout',()=>{
       expect(physicalPrice(guest,productId,variantId,3500,'live')).toMatchObject({status:'physical_test_unavailable',finalMinor:null});
     }finally{db().end();process.env.SQLITE_PATH=original;for(const suffix of ['','-wal','-shm'])rmSync(temp+suffix,{force:true});}
   });
-  it('defaults closed and requires hold plus buyer shipping evidence',()=>{
+  it('keeps the supplier production hold and Shopify test-mode gates, without requiring shipping evidence',()=>{
     ready();vi.stubEnv('PHYSICAL_TEST_PRODUCT_EVIDENCE','{}');
-    expect(physicalTestCheckoutReadiness(productId)).toContain('PROVIDER_HOLD_OR_SHIPPING_UNVERIFIED');
+    expect(physicalTestCheckoutReadiness(productId)).toContain('PROVIDER_HOLD_UNVERIFIED');
+    vi.stubEnv('PHYSICAL_TEST_PRODUCT_EVIDENCE',JSON.stringify({[productId]:{provider:'Printful polo',holdReference:'hold-123'}}));
+    expect(physicalTestCheckoutReadiness(productId)).toEqual([]);
     vi.stubEnv('COMMERCE_CHECKOUT_MODE','live');
     expect(physicalTestCheckoutReadiness(productId)).toContain('PHYSICAL_TEST_MODE_REQUIRED');
   });
-  it('fails closed for guests and Portal buyers when exact variant cost evidence is missing or stale',async()=>{
+  it('quotes retail for guests and Portal buyers when cost evidence is missing or stale',async()=>{
     ready();shopify();
     const guest:Actor={kind:'guest',key:`guest:${randomUUID()}`,roles:[],scopes:[]};
     const portal:Actor={kind:'user',key:`user:${randomUUID()}`,userId:randomUUID(),roles:[],scopes:[],portalAuthenticated:true,portalMember:false};
     db().query('INSERT INTO users(id,display_name) VALUES(?1,?2)',[portal.userId,'Portal buyer']);
     expect(await createQuote(portal,{productId,variantId,checkoutIntent:'shopify_test'})).toMatchObject({status:'ready_physical_test',discountBps:250,discountMinor:87,finalMinor:3413,tier:'portal'});
     db().query('UPDATE verified_variant_costs SET expires_at=?2 WHERE variant_id=?1',[variantId,'2020-01-01 00:00:00']);
-    expect(await createQuote(guest,{productId,variantId,checkoutIntent:'shopify_test'})).toMatchObject({status:'physical_test_unavailable',reason:'COST_OR_SHIPPING_UNVERIFIED',finalMinor:null});
-    expect(await createQuote(portal,{productId,variantId,checkoutIntent:'shopify_test'})).toMatchObject({status:'physical_test_unavailable',reason:'COST_OR_SHIPPING_UNVERIFIED',finalMinor:null});
+    expect(await createQuote(guest,{productId,variantId,checkoutIntent:'shopify_test'})).toMatchObject({status:'ready_physical_test',discountBps:0,discountMinor:0,finalMinor:3500});
+    expect(await createQuote(portal,{productId,variantId,checkoutIntent:'shopify_test'})).toMatchObject({status:'ready_physical_test',discountBps:0,discountMinor:0,finalMinor:3500,tier:'portal'});
+  });
+  it('reaches a paid Shopify test order at retail without cost or shipping evidence, while flagging finance',async()=>{
+    ready();const api=shopify();
+    vi.stubEnv('PHYSICAL_TEST_PRODUCT_EVIDENCE',JSON.stringify({[productId]:{provider:'Printful polo',holdReference:'hold-123'}}));
+    db().query('DELETE FROM verified_variant_costs WHERE variant_id=?1',[variantId]);
+    const member:Actor={kind:'user',key:`user:${randomUUID()}`,userId:randomUUID(),roles:[],scopes:[],portalAuthenticated:true,portalMember:true};
+    db().query('INSERT INTO users(id,display_name) VALUES(?1,?2)',[member.userId,'Retail test buyer']);
+    const quote=await createQuote(member,{productId,variantId,checkoutIntent:'shopify_test'});
+    expect(quote).toMatchObject({status:'ready_physical_test',tier:'member',discountBps:0,discountMinor:0,finalMinor:3500});
+    const checkout=await beginPhysicalTestCheckout(member,quote.id,'buyer@example.com');
+    const draft=api.fetcher.mock.calls.find(call=>JSON.parse(call[1].body).query.includes('mutation CommerceDraft'))!;
+    expect(JSON.parse(draft[1].body).variables.input.lineItems).toEqual([{variantId,quantity:1}]);
+    api.setStatus('COMPLETED');expect((await reconcileCheckout(checkout.id)).status).toBe('paid');
+    expect(financeExceptions()).toEqual(expect.arrayContaining([{checkout_id:checkout.id,code:'SUPPLIER_COST_UNVERIFIED'},{checkout_id:checkout.id,code:'BUYER_SHIPPING_UNVERIFIED'}]));
   });
   it('caps a member discount at the verified cost floor',async()=>{
     ready(3000);shopify();

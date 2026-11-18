@@ -1,3 +1,4 @@
+import {buyerDiscount,identityProvider} from './identity-policy';
 import { createHash } from 'node:crypto';
 import { createReadStream, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -13,11 +14,9 @@ export const FIELD_GUIDE_ID = 'rg:digital:field-guide-pdf';
 export const FIELD_GUIDE_SLUG = 'raidguild-field-guide-pdf';
 const DEFAULT_FIELD_GUIDE_SUGGESTED_MINOR = 500;
 const QUOTE_LIFETIME_SECONDS = 600;
-const DISCOUNT_AUTH_BPS = 250;
-const DISCOUNT_MEMBER_BPS = 2500;
 
 export function digitalPocEnabled(): boolean { return process.env.APP_MODE === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true'; }
-export function portalPocEnabled(): boolean { return digitalPocEnabled() && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true'; }
+export function portalPocEnabled(): boolean { return identityProvider()==='portal' && digitalPocEnabled() && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true'; }
 
 export function suggestedMinor():number {
   const configured=process.env.FIELD_GUIDE_SUGGESTED_MINOR;
@@ -28,7 +27,7 @@ export function suggestedMinor():number {
 
 export function trustedPortalLaunchUrl():string|null {
   const raw=process.env.PORTAL_LAUNCH_URL,issuer=process.env.PORTAL_ISSUER;
-  if(!raw||!issuer)return null;
+  if(identityProvider()!=='portal'||!raw||!issuer)return null;
   try {
     const target=new URL(raw),source=new URL(issuer);
     if(target.protocol!=='https:'||source.protocol!=='https:'||target.username||target.password||target.hash||!(target.hostname===source.hostname||target.hostname.endsWith(`.${source.hostname}`)))return null;
@@ -55,8 +54,7 @@ export function fieldGuideProduct() {
 }
 
 export function discountBps(a: Actor): number {
-  if (a.kind !== 'user' || !a.portalAuthenticated) return 0;
-  return a.portalMember ? DISCOUNT_MEMBER_BPS : DISCOUNT_AUTH_BPS;
+  return buyerDiscount(a).bps;
 }
 
 export function floorMinor(productionMinor:number,handlingMinor:number,feeBps:number,feeFixedMinor:number):number {
@@ -127,7 +125,7 @@ export async function createQuote(a:Actor,input:unknown) {
     const price=physicalPrice(a,product.id,variant.id,variant.priceMinor,'shopify_test');
     const status=reasons.length?'physical_test_unavailable':price.status;
     const quote={id:id('quo'),productId:product.id,variantId:variant.id,baseMinor:variant.priceMinor,requestedMinor:null,discountBps:price.discountBps,discountMinor:price.discountMinor,finalMinor:status==='ready_physical_test'?price.finalMinor:null,status,reason:reasons[0]||price.reason,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS,checkoutMode:'shopify_test',simulation:true,tier:price.tier,floorApplied:price.floorApplied};
-    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,?5,'USD',?6,NULL,?7,NULL,?8,?9,?10,?11,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,product.id,variant.id,variant.priceMinor,price.discountBps,quote.finalMinor,status,quote.reason,{checkoutMode:'shopify_test',provider:evidence?.provider||null,holdReference:evidence?.holdReference||null,shippingReference:evidence?.shippingReference||null,productTitle:product.body.title,variantTitle:variant.title,costFingerprint:price.costFingerprint,tier:price.tier,retailMinor:variant.priceMinor,discountMinor:price.discountMinor,floorApplied:price.floorApplied}]));
+    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,?5,'USD',?6,NULL,?7,NULL,?8,?9,?10,?11,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,product.id,variant.id,variant.priceMinor,price.discountBps,quote.finalMinor,status,quote.reason,{checkoutMode:'shopify_test',provider:evidence?.provider||null,holdReference:evidence?.holdReference||null,shippingReference:evidence?.shippingReference||null,productTitle:product.body.title,variantTitle:variant.title,costFingerprint:price.costFingerprint,costVerified:price.costVerified,buyerShippingVerified:price.buyerShippingVerified,tier:price.tier,retailMinor:variant.priceMinor,discountMinor:price.discountMinor,floorApplied:price.floorApplied}]));
     return quote;
   }
   if(body.checkoutIntent!==undefined)throw new HttpError(422,'INVALID_CHECKOUT_INTENT');

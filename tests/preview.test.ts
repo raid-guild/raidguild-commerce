@@ -54,6 +54,17 @@ describe('Shopify read-only Storefront adapter', () => {
     const invalid=await apiGet(new NextRequest('https://preview.example/api/v1/catalog/products?sort=bogus'),{params:Promise.resolve({path:['catalog','products']})});
     expect(invalid.status).toBe(422);
   });
+  it('filters explicit editorial categories and exposes them in catalog responses', async () => {
+    preview(); configured(); vi.stubEnv('CATALOG_PROVIDER','shopify');
+    const hoodie={...product('hoodie'),id:'gid://shopify/Product/15469772210308',title:'Guild hoodie'};
+    const glass={...product('glass'),id:'gid://shopify/Product/15478713417860',title:'Guild pint glass'};
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response([{node:hoodie},{node:glass}])));
+    const result=await apiGet(new NextRequest('https://preview.example/api/v1/catalog/products?category=drinkware'),{params:Promise.resolve({path:['catalog','products']})});
+    expect(result.status).toBe(200);
+    expect((await result.json()).items).toMatchObject([{id:glass.id,category:'drinkware'}]);
+    const invalid=await apiGet(new NextRequest('https://preview.example/api/v1/catalog/products?category=not-real'),{params:Promise.resolve({path:['catalog','products']})});
+    expect(invalid.status).toBe(422);
+  });
   it('normalizes availability, variant prices and currency, including pagination', async () => {
     configured();
     const fetcher=vi.fn().mockResolvedValueOnce(response([{node:product()}],true,'cursor1')).mockResolvedValueOnce(response([{node:product('comic')}])) ;
@@ -80,6 +91,25 @@ describe('Shopify read-only Storefront adapter', () => {
     expect(result.body.descriptionHtml).toContain('<h2>Guild polo</h2>');
     expect(result.body.details).toEqual({materials:'Cotton',creator:'RaidGuild'});
     expect(JSON.stringify(result)).not.toContain('do not expose');
+  });
+  it('exposes a complete HTTPS companion in catalog and detail, and omits unsafe links', async () => {
+    configured();
+    const fields=(url:string)=>[
+      {namespace:'commerce',key:'companion_title',value:'Chance Pint'},
+      {namespace:'commerce',key:'companion_description',value:'Games and templates for the glass.'},
+      {namespace:'commerce',key:'companion_url',value:url}
+    ];
+    const fetcher=vi.fn().mockResolvedValueOnce(response([{node:{...product(),metafields:fields('https://portal-artifacts-production.up.railway.app/chance-pint/')}}]))
+      .mockResolvedValueOnce(response([{node:{...product(),metafields:fields('https://portal-artifacts-production.up.railway.app/chance-pint/')}}]))
+      .mockResolvedValueOnce(response([{node:{...product(),metafields:fields('https://user:password@example.com/unsafe')}}]))
+      .mockResolvedValueOnce(response([{node:{...product(),metafields:fields('http://example.com/unsafe')}}]));
+    vi.stubGlobal('fetch',fetcher);
+    const companion={title:'Chance Pint',description:'Games and templates for the glass.',url:'https://portal-artifacts-production.up.railway.app/chance-pint/'};
+    expect((await shopifyCatalog())[0].body.companion).toEqual(companion);
+    expect((await shopifyProduct('polo')).body.companion).toEqual(companion);
+    expect((await shopifyProduct('polo')).body.companion).toBeUndefined();
+    expect((await shopifyProduct('polo')).body.companion).toBeUndefined();
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).query).toContain('companion_url');
   });
   it('loads all variants for detail while marking catalog previews as partial', async () => {
     configured();

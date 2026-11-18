@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "brand": {
+    "name": "Northstar Goods",
+    "storeLabel": "Shop",
+    "logoUrl": "/store-mark.svg",
+    "logoAlt": "Northstar Goods mark",
+    "footer": "Thoughtful products for everyday life"
+  },
+  "copy": {
+    "homeEyebrow": "Northstar Goods / The shop",
+    "homeHeadline": "Useful things.",
+    "homeEmphasis": "Made to last.",
+    "homeIntro": "Browse objects and digital editions for the way you live.",
+    "catalogIntro": "Explore the complete Northstar Goods collection.",
+    "bountyTitle": "Share your next idea.",
+    "showBounty": false
+  },
+  "fonts": {
+    "body": "Afacad Flux",
+    "display": "Mazius Display",
+    "mono": "Ubuntu Mono"
+  },
+  "colors": {
+    "light": {
+      "background": "#f4f7f5", "foreground": "#182a31", "surface": "#ffffff", "surfaceForeground": "#182a31",
+      "muted": "#e5eeeb", "mutedForeground": "#3e585d", "border": "#b7cbc7",
+      "primary": "#185c65", "primaryForeground": "#ffffff", "secondary": "#dbe9e5", "secondaryForeground": "#182a31",
+      "accent": "#d7a545", "accentForeground": "#182a31", "deep": "#18343a", "field": "#ffffff", "signal": "#185c65", "highlight": "#d7a545"
+    },
+    "dark": {
+      "background": "#10262d", "foreground": "#f5f6f1", "surface": "#17353b", "surfaceForeground": "#f5f6f1",
+      "muted": "#214147", "mutedForeground": "#c1d5d2", "border": "#4a696d",
+      "primary": "#95d9cf", "primaryForeground": "#10262d", "secondary": "#284a50", "secondaryForeground": "#f5f6f1",
+      "accent": "#e7bf71", "accentForeground": "#10262d", "deep": "#091e24", "field": "#f5f6f1", "signal": "#95d9cf", "highlight": "#e7bf71"
+    }
+  }
+}

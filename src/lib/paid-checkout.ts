@@ -1,3 +1,4 @@
+import {sendTransactionalEmail} from './transactional-email';
 import { queuePaidCollectible } from './collectibles';
 import { fieldGuideProduct } from './pricing';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -40,7 +41,7 @@ async function beginCheckout(a:Actor,quoteId:string,email:string,physical:boolea
     if(initial.status!=='ready_physical_test'||initial.snapshot?.checkoutMode!=='shopify_test')throw new HttpError(404,'QUOTE_NOT_FOUND');
     const gate=physicalTestCheckoutReadiness(initial.product_id);if(gate.length)throw new HttpError(503,gate[0]);
     const evidence=physicalTestEvidence(initial.product_id)!;
-    if(initial.snapshot.provider!==evidence.provider||initial.snapshot.holdReference!==evidence.holdReference||initial.snapshot.shippingReference!==evidence.shippingReference)throw new HttpError(409,'PHYSICAL_EVIDENCE_CHANGED');
+    if(initial.snapshot.provider!==evidence.provider||initial.snapshot.holdReference!==evidence.holdReference)throw new HttpError(409,'PROVIDER_HOLD_CHANGED');
     const product=await shopifyProduct(initial.product_id);
     await assertBoundProductCurrent(product.id);
     const variant=product.body.variants.find(v=>v.id===initial.variant_id);
@@ -94,20 +95,19 @@ async function assertPhysicalRecoveryReady(row:any):Promise<void>{
   await verifyPhysicalVariant(row.variant_id,row.product_id,retail);
   // Existing full-retail drafts predate verified cost snapshots and remain
   // recoverable after exact Shopify readback. New drafts require current proof.
-  if(!row.product_snapshot?.costFingerprint){
-    if(row.product_snapshot?.discountMinor||retail!==row.amount_minor)throw new HttpError(409,'PHYSICAL_PRICE_CHANGED');
+  if(!row.product_snapshot?.discountMinor&&retail===row.amount_minor){
     return;
   }
   const userId=row.user_id as string|null;
   const authenticated=!!userId&&db().query('SELECT 1 FROM sessions WHERE user_id=?1 AND revoked_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND portal_authenticated_until>CURRENT_TIMESTAMP LIMIT 1',[userId]).rowCount>0;
-  const member=authenticated&&db().query('SELECT 1 FROM sessions WHERE user_id=?1 AND revoked_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND portal_member_until>CURRENT_TIMESTAMP LIMIT 1',[userId]).rowCount>0;
+  const member=authenticated&&db().query('SELECT 1 FROM sessions WHERE user_id=?1 AND revoked_at IS NULL AND expires_at>CURRENT_TIMESTAMP AND portal_authenticated_until>CURRENT_TIMESTAMP AND portal_member_until>CURRENT_TIMESTAMP LIMIT 1',[userId]).rowCount>0;
   const buyer:Actor=userId?{kind:'user',key:row.actor_key,userId,roles:[],scopes:[],portalAuthenticated:authenticated,portalMember:member}:{kind:'guest',key:row.actor_key,roles:[],scopes:[]};
   requireCurrentPhysicalPrice(buyer,row.product_id,row.variant_id,retail,'shopify_test',{finalMinor:row.amount_minor,discountBps:row.product_snapshot.discountBps??(row.product_snapshot.tier==='member'?2500:row.product_snapshot.tier==='portal'?250:0),costFingerprint:row.product_snapshot.costFingerprint});
 }
 export async function recoverCheckout(a:Actor,checkoutId:string,input:{action:'retry_predraft'|'bind_draft';draftId?:string}){
   if(a.kind!=='user'||!a.roles.includes('finance_preparer'))throw new HttpError(403,'FINANCE_ROLE_REQUIRED');
   const row=db().query('SELECT * FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
-  if(row?.product_kind==='physical'){await assertBoundProductCurrent(row.product_id);const reasons=physicalTestCheckoutReadiness(row.product_id);if(reasons.length)throw new HttpError(503,reasons[0]);const evidence=physicalTestEvidence(row.product_id);if(!evidence||row.product_snapshot?.holdReference!==evidence.holdReference||row.product_snapshot?.shippingReference!==evidence.shippingReference)throw new HttpError(409,'PHYSICAL_EVIDENCE_CHANGED');}
+  if(row?.product_kind==='physical'){await assertBoundProductCurrent(row.product_id);const reasons=physicalTestCheckoutReadiness(row.product_id);if(reasons.length)throw new HttpError(503,reasons[0]);const evidence=physicalTestEvidence(row.product_id);if(!evidence||row.product_snapshot?.provider!==evidence.provider||row.product_snapshot?.holdReference!==evidence.holdReference)throw new HttpError(409,'PROVIDER_HOLD_CHANGED');}
   if(row?.shopify_draft_id&&(input.action==='retry_predraft'||input.action==='bind_draft'&&input.draftId===row.shopify_draft_id)){
     if(row.product_kind==='physical'&&['pending','needs_review'].includes(row.status))await assertPhysicalRecoveryReady(row);
     if(row.status==='pending'&&!row.invoice_url)return await reconcileCheckout(checkoutId);
@@ -316,12 +316,13 @@ export function paidDownload(a:Actor,grantId:string,accessRaw?:string):Response{
 export async function deliverOneReceipt():Promise<boolean>{
   const row=db().query("SELECT * FROM outbox WHERE kind='paid_pdf_receipt' AND processed_at IS NULL ORDER BY created_at LIMIT 1").rows[0];
   if(!row)return false;
-  const key=process.env.SENDGRID_API_KEY,from=process.env.COMMERCE_EMAIL_FROM;
-  if(!key||!from)return false;
   const payload=row.payload as {email:string;url:string;checkoutId:string};
-  let response:Response;
-  try{response=await fetch('https://api.sendgrid.com/v3/mail/send',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({personalizations:[{to:[{email:payload.email}]}],from:{email:from},subject:'Your RaidGuild Field Guide purchase',content:[{type:'text/plain',value:`Thank you for your RaidGuild Field Guide purchase. Open this single-use link to access your PDF: ${payload.url}\n\nPurchase reference: ${payload.checkoutId}`}],tracking_settings:{click_tracking:{enable:false,enable_text:false},open_tracking:{enable:false}}}),signal:AbortSignal.timeout(8000)});}catch{return false;}
-  if(!response.ok)return false;
+  const delivered=await sendTransactionalEmail({
+    to:payload.email,
+    subject:'Your RaidGuild Field Guide purchase',
+    text:`Thank you for your RaidGuild Field Guide purchase. Open this single-use link to access your PDF: ${payload.url}\n\nPurchase reference: ${payload.checkoutId}`,
+  });
+  if(!delivered)return false;
   db().query('UPDATE outbox SET processed_at=CURRENT_TIMESTAMP WHERE id=?1 AND processed_at IS NULL',[row.id]);
   return true;
 }

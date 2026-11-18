@@ -1,8 +1,11 @@
+import {discountPolicy,identityProvider} from './identity-policy';
 import {collectibleEnabled,collectibleReadiness,COLLECTIBLE_DISCLAIMER,COLLECTIBLE_DISCLAIMER_VERSION} from './collectible-config';
 import { HttpError } from './security';
 import { assetReady, freeClaimReady, trustedPortalLaunchUrl } from './pricing';
 import { adminConfigured } from './shopify-admin';
 import { creatorEnabled } from './creator';
+import {transactionalEmailReady} from './transactional-email';
+import {resolvedStorefront} from './store-theme';
 
 export type AppMode = 'demo' | 'preview';
 export type CatalogProvider = 'local' | 'shopify';
@@ -26,7 +29,7 @@ export function assertPreviewReadOnly(): void {
 
 export function publicConfig() {
   const reasons=paidCheckoutReadiness();
-  return { nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
+  return { storefront:resolvedStorefront(),discounts:identityProvider()==='portal'?discountPolicy():{authenticatedBps:0,memberBps:0}, nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: identityProvider()==='portal' && appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
 }
 
 export function paidCheckoutReadiness():string[]{
@@ -36,25 +39,27 @@ export function paidCheckoutReadiness():string[]{
   if(!adminConfigured())reasons.push('SHOPIFY_ADMIN_NOT_CONFIGURED');
   if(!/^gid:\/\/shopify\/ProductVariant\/[1-9][0-9]{0,19}$/.test(process.env.FIELD_GUIDE_SHOPIFY_VARIANT_ID||''))reasons.push('FIELD_GUIDE_VARIANT_NOT_CONFIGURED');
   if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
-  if(!process.env.SENDGRID_API_KEY||!process.env.COMMERCE_EMAIL_FROM)reasons.push('PURCHASE_EMAIL_NOT_CONFIGURED');
+  if(!transactionalEmailReady())reasons.push('PURCHASE_EMAIL_NOT_CONFIGURED');
   if(!assetReady())reasons.push('DIGITAL_ASSET_UNAVAILABLE');
   return reasons;
 }
 
 const physicalProducts:Record<string,string>={
   'gid://shopify/Product/15469758873732':'Printful polo',
+  'gid://shopify/Product/15478713417860':'Printful pint glass',
+  'gid://shopify/Product/15478801793156':'Dekan self-fulfilled',
   'gid://shopify/Product/15469772210308':'Printful hoodie',
   'gid://shopify/Product/15469868089476':'Contrado onesie',
   'gid://shopify/Product/15469971701892':'Lulu guide',
 };
-export function physicalTestEvidence(productId:string):{provider:string;holdReference:string;shippingReference:string}|null{
+export function physicalTestEvidence(productId:string):{provider:string;holdReference:string;shippingReference:string|null}|null{
   if(!physicalProducts[productId])return null;
   let rows:unknown;
   try{rows=JSON.parse(process.env.PHYSICAL_TEST_PRODUCT_EVIDENCE||'{}')}catch{return null}
   if(!rows||typeof rows!=='object'||Array.isArray(rows))return null;
   const value=(rows as Record<string,any>)[productId];
-  if(!value||value.provider!==physicalProducts[productId]||typeof value.holdReference!=='string'||!value.holdReference.trim()||typeof value.shippingReference!=='string'||!value.shippingReference.trim())return null;
-  return {provider:value.provider,holdReference:value.holdReference.trim(),shippingReference:value.shippingReference.trim()};
+  if(!value||value.provider!==physicalProducts[productId]||typeof value.holdReference!=='string'||!value.holdReference.trim())return null;
+  return {provider:value.provider,holdReference:value.holdReference.trim(),shippingReference:typeof value.shippingReference==='string'&&value.shippingReference.trim()?value.shippingReference.trim():null};
 }
 export function physicalTestCheckoutReadiness(productId?:string):string[]{
   const reasons:string[]=[];
@@ -64,6 +69,6 @@ export function physicalTestCheckoutReadiness(productId?:string):string[]{
   if(!adminConfigured())reasons.push('SHOPIFY_ADMIN_NOT_CONFIGURED');
   if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
   if(productId&&!physicalProducts[productId])reasons.push('PHYSICAL_PRODUCT_NOT_ALLOWED');
-  if(productId&&!physicalTestEvidence(productId))reasons.push('PROVIDER_HOLD_OR_SHIPPING_UNVERIFIED');
+  if(productId&&!physicalTestEvidence(productId))reasons.push('PROVIDER_HOLD_UNVERIFIED');
   return reasons;
 }

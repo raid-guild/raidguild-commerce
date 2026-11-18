@@ -20,6 +20,8 @@ const paths:Record<string,any>={
  '/api/v1/creator/bindings/{id}/quarantine':{post:endpoint('Human manager revokes a verified product binding with an audited reason',{type:'object',required:['reason'],properties:{reason:{type:'string',minLength:8}}},'200','cookie',[idParam('id')])},
  '/api/v1/catalog/products':{get:catalogGet('List published products','CatalogResponse')},
  '/api/v1/catalog/products/{id}':{get:catalogGet('Get published product','CatalogProduct',[idParam('id')])},
+ '/api/v1/storefront':{get:catalogGet('Read public featured product references and revision','StorefrontSettings')},
+ '/api/v1/manage/storefront':{get:endpoint('Human manager reads ordered featured product references and revision',undefined),patch:endpoint('Human manager replaces up to three ordered featured products using exact revision; references and optional photos must exist in the visible catalog',{$ref:'#/components/schemas/StorefrontUpdate'})},
  '/api/v1/me':{get:endpoint('Inspect current actor and initialize an anonymous browser session',undefined,'200','public')},
  '/api/v1/pricing/quotes':{post:endpoint('Create an immutable preview price quote. Physical test quotes return the eligible Portal tier, retail, savings, final price, and readiness; supplier cost remains private.',{type:'object',required:['productId'],properties:{productId:{type:'string'},variantId:{type:'string'},amountMinor:{type:'integer',minimum:0,maximum:10000000},checkoutIntent:{const:'shopify_test',description:'Explicit test checkout intent for one physical variant. Verified exact-variant cost limits the Portal discount.'}}},'201','public')},
  '/api/v1/digital/free-claims':{post:endpoint('Claim the free PDF using a fresh Portal session',{type:'object',required:['quoteId'],properties:{quoteId:{type:'string'}}},'201','cookie')},
@@ -79,7 +81,7 @@ const both=[{sessionCookie:[]},{agentBearer:[]}];
 const creatorOwn=['/api/v1/creator/agreement','/api/v1/creator/submissions','/api/v1/creator/submissions/{id}','/api/v1/creator/submissions/{id}/submit'];
 const financeScopes=['finance:read:odyssy','finance:read:guild','finance:prepare:odyssy'];
 const noKeyPosts=new Set(['/api/v1/demo/session','/api/v1/pricing/quotes','/api/v1/digital/free-claims','/api/v1/digital/paid-checkouts','/api/v1/physical/test-checkouts','/api/v1/digital/purchase-claims/request','/api/v1/digital/purchase-claims/redeem','/api/v1/purchase-claims/request','/api/v1/purchase-claims/redeem','/api/v1/publications/preview','/api/v1/entitlements/check','/api/v1/finance/checkouts/{id}/reconcile']);
-const hosted=(path:string)=>['/api/v1/catalog/','/api/v1/creator/','/api/v1/finance/','/api/v1/digital/','/api/v1/physical/','/api/v1/pricing/'].some(prefix=>path.startsWith(prefix))||['/api/v1/me','/api/v1/config'].includes(path);
+const hosted=(path:string)=>['/api/v1/catalog/','/api/v1/creator/','/api/v1/finance/','/api/v1/digital/','/api/v1/physical/','/api/v1/pricing/'].some(prefix=>path.startsWith(prefix))||['/api/v1/me','/api/v1/config','/api/v1/storefront','/api/v1/manage/storefront'].includes(path);
 paths['/api/v1/config']={get:endpoint('Read enabled runtime capabilities; contains no credentials',undefined,'200','public')};
 for(const [path,methods] of Object.entries(paths))for(const [method,operation] of Object.entries(methods) as [string,any][]){
  operation.operationId=method+'_'+path.replace(/^\/api\/v1\//,'').replace(/[{}]/g,'').replace(/[^a-zA-Z0-9]+/g,'_');
@@ -100,9 +102,16 @@ for(const [path,methods] of Object.entries(paths))for(const [method,operation] o
  if(path.startsWith('/api/v1/digital/')||path.startsWith('/api/v1/physical/')||path==='/api/v1/pricing/quotes')operation.description=[operation.description,'Cookie-bound ownership applies. Guest writes require the anonymous session cookie from GET /api/v1/me. Shopify payment completion is a human action; runtime configuration controls availability.'].filter(Boolean).join(' ');
 }
 const query=(name:string,schema:object)=>({name,in:'query',required:false,schema});
-paths['/api/v1/catalog/products'].get.parameters=[query('q',{type:'string',maxLength:100}),query('type',{type:'string',enum:['all','physical','digital'],default:'all'}),query('sort',{type:'string',enum:['default','title','price_asc','price_desc'],default:'default'})];
+paths['/api/v1/catalog/products'].get.parameters=[query('q',{type:'string',maxLength:100}),query('category',{type:'string',enum:['all','apparel','drinkware','books-zines','desk-objects'],default:'all'}),query('type',{type:'string',enum:['all','physical','digital'],default:'all'}),query('sort',{type:'string',enum:['default','title','price_asc','price_desc'],default:'default'})];
 for(const path of ['/api/v1/creator/submissions','/api/v1/creator/manage/review'])paths[path].get.parameters=[query('limit',{type:'integer',minimum:1,maximum:100,default:50}),query('offset',{type:'integer',minimum:0,default:0})];
 const schemas=spec.components.schemas as Record<string,any>;
+schemas.StorefrontSlot={type:'object',required:['productId'],additionalProperties:false,properties:{productId:{type:'string'},galleryImageUrl:{type:['string','null'],format:'uri'}}};
+schemas.StorefrontSettings={type:'object',required:['revision','initialized','slots'],properties:{revision:{type:'integer',minimum:1},initialized:{const:true},slots:{type:'array',maxItems:3,items:{$ref:'#/components/schemas/StorefrontSlot'}}}};
+schemas.StorefrontUpdate={type:'object',required:['expectedRevision','slots'],additionalProperties:false,properties:{expectedRevision:{type:'integer',minimum:1},slots:{type:'array',maxItems:3,items:{$ref:'#/components/schemas/StorefrontSlot'}}}};
+paths['/api/v1/manage/storefront'].patch.parameters=[key];
+paths['/api/v1/manage/storefront'].patch.description='Human manager session only. Browser requests require the configured APP_ORIGIN Origin. A reused Idempotency-Key returns the original result; stale expectedRevision returns 409. No agent credential can edit featured products.';
+schemas.CatalogProduct.properties.category={type:['string','null'],enum:['apparel','drinkware','books-zines','desk-objects',null],description:'Store editorial category. Unmapped products are null and remain visible under All products.'};
+schemas.CatalogProduct.properties.body.properties.companion={type:'object',description:'Optional Shopify commerce.companion_title, commerce.companion_description, and commerce.companion_url metafields. Omitted when title or valid HTTPS URL is unavailable.',required:['title','url'],properties:{title:{type:'string',maxLength:160},description:{type:'string',maxLength:1000},url:{type:'string',format:'uri',pattern:'^https://',description:'HTTPS URL without embedded credentials.'}}};
 const string=(minLength=1,maxLength=500)=>({type:'string',minLength,maxLength});
 const money={type:'integer',minimum:0,maximum:10000000,description:'USD minor units'};
 const body=schemas.CreatorSubmissionBody;body.additionalProperties=false;
