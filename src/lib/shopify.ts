@@ -4,7 +4,7 @@ import { HttpError } from './security';
 const version = '2026-10';
 const fields = `id handle title description descriptionHtml productType featuredImage { url altText width height }
     images(first: 50) { edges { node { url altText width height } } }
-    metafields(identifiers: [{namespace: "commerce", key: "materials"}, {namespace: "commerce", key: "care"}, {namespace: "commerce", key: "sizing"}, {namespace: "commerce", key: "creator"}, {namespace: "commerce", key: "fulfillment_provider"}]) { namespace key value }
+    metafields(identifiers: [{namespace: "commerce", key: "materials"}, {namespace: "commerce", key: "care"}, {namespace: "commerce", key: "sizing"}, {namespace: "commerce", key: "creator"}, {namespace: "commerce", key: "fulfillment_provider"}, {namespace: "commerce", key: "companion_title"}, {namespace: "commerce", key: "companion_description"}, {namespace: "commerce", key: "companion_url"}]) { namespace key value }
     variants(first: 100) { pageInfo { hasNextPage endCursor } edges { node { id title availableForSale price { amount currencyCode } image { url altText width height } } } }`;
 const productByIdQuery = `query CommerceProduct($id: ID!) { node(id: $id) { ... on Product { ${fields} } } }`;
 const remainingVariantsQuery = `query CommerceVariants($id: ID!, $after: String!) { node(id: $id) { ... on Product { id variants(first: 100, after: $after) { pageInfo { hasNextPage endCursor } edges { node { id title availableForSale price { amount currencyCode } image { url altText width height } } } } } } }`;
@@ -23,7 +23,8 @@ type Item = { id: string; handle: string; title: string; description?: string; d
 type Connection = { pageInfo: { hasNextPage: boolean; endCursor: string | null }; edges: { node: Item }[] };
 export type CatalogImage = { url: string; alt: string; width?: number; height?: number };
 export type ProductDetails = { materials?: string; care?: string; sizing?: string; creator?: string; fulfillmentProvider?: string };
-export type ShopifyProduct = { id: string; slug: string; revision: number; source: 'shopify'; body: { title: string; description: string; descriptionHtml: string; details: ProductDetails; type: 'physical' | 'digital'; priceMinor: number; currency: string; image: string; images: CatalogImage[]; variantsTruncated: boolean; variants: { id: string; title: string; available: boolean; priceMinor: number; currency: string; image?: CatalogImage }[] } };
+export type ProductCompanion = { title: string; description?: string; url: string };
+export type ShopifyProduct = { id: string; slug: string; revision: number; source: 'shopify'; body: { title: string; description: string; descriptionHtml: string; details: ProductDetails; companion?: ProductCompanion; type: 'physical' | 'digital'; priceMinor: number; currency: string; image: string; images: CatalogImage[]; variantsTruncated: boolean; variants: { id: string; title: string; available: boolean; priceMinor: number; currency: string; image?: CatalogImage }[] } };
 
 function endpoint(): { url: string; token: string } {
   const domain = process.env.SHOPIFY_STORE_DOMAIN;
@@ -80,6 +81,18 @@ function normalizeImage(raw?: Image | null): CatalogImage | undefined {
   } catch { return; }
 }
 
+function normalizeCompanion(values: Record<string,string>): ProductCompanion | undefined {
+  const title = values.companion_title?.trim().slice(0, 160);
+  const description = values.companion_description?.trim().slice(0, 1000);
+  const rawUrl = values.companion_url?.trim();
+  if (!title || !rawUrl || rawUrl.length > 1000) return;
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) return;
+    return {title, ...(description ? {description} : {}), url: url.toString()};
+  } catch { return; }
+}
+
 function normalize(item: Item): ShopifyProduct {
   const variants = item.variants?.edges?.map(({ node }) => ({ id: node.id, title: node.title, available: node.availableForSale, priceMinor: minor(node.price.amount), currency: node.price.currencyCode, ...(normalizeImage(node.image) ? {image: normalizeImage(node.image)} : {}) })) || [];
   if (!item.id || !item.handle || !item.title || !variants.length || variants.some(v => !/^[A-Z]{3}$/.test(v.currency))) throw new HttpError(502, 'SHOPIFY_INVALID_RESPONSE');
@@ -92,7 +105,8 @@ function normalize(item: Item): ShopifyProduct {
   const values = Object.fromEntries((item.metafields || []).filter((field): field is NonNullable<Metafield> => !!field && field.namespace === 'commerce' && typeof field.value === 'string').map(field => [field.key, field.value.slice(0, 3000)]));
   const details: ProductDetails = {};
   for (const [key, label] of [['materials','materials'],['care','care'],['sizing','sizing'],['creator','creator'],['fulfillment_provider','fulfillmentProvider']] as const) if (values[key]) details[label] = values[key];
-  return { id: item.id, slug: item.handle, revision: 1, source: 'shopify', body: { title: item.title, description: item.description || '', descriptionHtml: safeProductHtml(item.descriptionHtml || ''), details, type: (item.productType || '').toLowerCase().includes('digital') ? 'digital' : 'physical', priceMinor: first.priceMinor, currency: first.currency, image: images[0]?.url || '', images, variantsTruncated: !!item.variants?.pageInfo?.hasNextPage, variants } };
+  const companion = normalizeCompanion(values);
+  return { id: item.id, slug: item.handle, revision: 1, source: 'shopify', body: { title: item.title, description: item.description || '', descriptionHtml: safeProductHtml(item.descriptionHtml || ''), details, ...(companion ? {companion} : {}), type: (item.productType || '').toLowerCase().includes('digital') ? 'digital' : 'physical', priceMinor: first.priceMinor, currency: first.currency, image: images[0]?.url || '', images, variantsTruncated: !!item.variants?.pageInfo?.hasNextPage, variants } };
 }
 
 async function withAllVariants(item: Item): Promise<Item> {

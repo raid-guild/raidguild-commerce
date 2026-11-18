@@ -92,6 +92,25 @@ describe('Shopify read-only Storefront adapter', () => {
     expect(result.body.details).toEqual({materials:'Cotton',creator:'RaidGuild'});
     expect(JSON.stringify(result)).not.toContain('do not expose');
   });
+  it('exposes a complete HTTPS companion in catalog and detail, and omits unsafe links', async () => {
+    configured();
+    const fields=(url:string)=>[
+      {namespace:'commerce',key:'companion_title',value:'Chance Pint'},
+      {namespace:'commerce',key:'companion_description',value:'Games and templates for the glass.'},
+      {namespace:'commerce',key:'companion_url',value:url}
+    ];
+    const fetcher=vi.fn().mockResolvedValueOnce(response([{node:{...product(),metafields:fields('https://portal-artifacts-production.up.railway.app/chance-pint/')}}]))
+      .mockResolvedValueOnce(response([{node:{...product(),metafields:fields('https://portal-artifacts-production.up.railway.app/chance-pint/')}}]))
+      .mockResolvedValueOnce(response([{node:{...product(),metafields:fields('https://user:password@example.com/unsafe')}}]))
+      .mockResolvedValueOnce(response([{node:{...product(),metafields:fields('http://example.com/unsafe')}}]));
+    vi.stubGlobal('fetch',fetcher);
+    const companion={title:'Chance Pint',description:'Games and templates for the glass.',url:'https://portal-artifacts-production.up.railway.app/chance-pint/'};
+    expect((await shopifyCatalog())[0].body.companion).toEqual(companion);
+    expect((await shopifyProduct('polo')).body.companion).toEqual(companion);
+    expect((await shopifyProduct('polo')).body.companion).toBeUndefined();
+    expect((await shopifyProduct('polo')).body.companion).toBeUndefined();
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).query).toContain('companion_url');
+  });
   it('loads all variants for detail while marking catalog previews as partial', async () => {
     configured();
     const first={...product(),variants:{edges:Array.from({length:100},(_,i)=>({node:{id:`gid://shopify/ProductVariant/${i+1}`,title:`Size ${i+1}`,availableForSale:true,price:{amount:'35.00',currencyCode:'USD'}}})),pageInfo:{hasNextPage:true,endCursor:'variant-cursor-100'}}};
