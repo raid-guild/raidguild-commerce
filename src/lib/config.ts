@@ -6,6 +6,7 @@ import { adminConfigured } from './shopify-admin';
 import { creatorEnabled } from './creator';
 import {transactionalEmailReady} from './transactional-email';
 import {resolvedStorefront} from './store-theme';
+import {duneEnvironment,dunePassEnabled,duneReturnUrl,duneFreeReady} from './access-entitlements';
 
 export type AppMode = 'demo' | 'preview';
 export type CatalogProvider = 'local' | 'shopify';
@@ -29,7 +30,7 @@ export function assertPreviewReadOnly(): void {
 
 export function publicConfig() {
   const reasons=paidCheckoutReadiness();
-  return { storefront:resolvedStorefront(),discounts:identityProvider()==='portal'?discountPolicy():{authenticatedBps:0,memberBps:0}, nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: identityProvider()==='portal' && appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
+  return { dunePassEnabled:dunePassEnabled(),duneFreeReady:duneFreeReady(),dunePaidReady:dunePaidReadiness().length===0,storefront:resolvedStorefront(),discounts:identityProvider()==='portal'?discountPolicy():{authenticatedBps:0,memberBps:0}, nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: identityProvider()==='portal' && appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||dunePassEnabled()||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
 }
 
 export function paidCheckoutReadiness():string[]{
@@ -41,6 +42,20 @@ export function paidCheckoutReadiness():string[]{
   if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
   if(!transactionalEmailReady())reasons.push('PURCHASE_EMAIL_NOT_CONFIGURED');
   if(!assetReady())reasons.push('DIGITAL_ASSET_UNAVAILABLE');
+  return reasons;
+}
+export function dunePaidReadiness():string[]{
+  const reasons:string[]=[];
+  if(!dunePassEnabled())reasons.push('DUNE_PASS_DISABLED');
+  if(!duneFreeReady())reasons.push('DUNE_ACCESS_NOT_CONFIGURED');
+  if(process.env.ENABLE_PAID_DIGITAL_CHECKOUT_POC!=='true')reasons.push('PAID_CHECKOUT_FLAG_OFF');
+  const mode=process.env.COMMERCE_CHECKOUT_MODE;
+  if(mode!==(duneEnvironment()==='live'?'live':'shopify_test'))reasons.push('DUNE_PAYMENT_ENVIRONMENT_MISMATCH');
+  if(!adminConfigured())reasons.push('SHOPIFY_ADMIN_NOT_CONFIGURED');
+  if(!/^gid:\/\/shopify\/ProductVariant\/[1-9][0-9]{0,19}$/.test(process.env.DUNE_RELAY_PASS_SHOPIFY_VARIANT_ID||''))reasons.push('DUNE_VARIANT_NOT_CONFIGURED');
+  if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
+  if(!transactionalEmailReady())reasons.push('PURCHASE_EMAIL_NOT_CONFIGURED');
+  try{duneReturnUrl()}catch{reasons.push('DUNE_RETURN_URL_NOT_CONFIGURED')}
   return reasons;
 }
 

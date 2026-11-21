@@ -8,6 +8,7 @@ import * as d from '@/lib/domain';
 import { appMode, assertPreviewReadOnly, catalogProvider, publicConfig } from '@/lib/config';
 import { shopifyCatalog, shopifyProduct } from '@/lib/shopify';
 import * as pricing from '@/lib/pricing';
+import {DUNE_PASS_ID,DUNE_PASS_SLUG,claimDunePass,dunePassEnabled,dunePassLibrary,activeDuneAccess,duneEnvironment} from '@/lib/access-entitlements';
 import * as paid from '@/lib/paid-checkout';
 import * as finance from '@/lib/finance';
 import * as creator from '@/lib/creator';
@@ -45,9 +46,10 @@ async function publicCatalog():Promise<{items:CatalogItem[];degraded:null|{shopi
   let items:CatalogItem[]=[];
   let degraded:null|{shopifyUnavailable:true;message:string}=null;
   if(catalogProvider()==='shopify'){
-    try{const products=await shopifyCatalog();const visible=await Promise.all(products.map(item=>creator.catalogVisible(item.id)));items=products.filter((item,index)=>visible[index]&&publicProductAllowed(item.id));}catch(e){if(!pricing.digitalPocEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
+    try{const products=await shopifyCatalog();const visible=await Promise.all(products.map(item=>creator.catalogVisible(item.id)));items=products.filter((item,index)=>visible[index]&&publicProductAllowed(item.id));}catch(e){if(!pricing.digitalPocEnabled()&&!dunePassEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
   }else items=(d.catalog() as CatalogItem[]).filter(item=>publicProductAllowed(item.id));
   if(pricing.digitalPocEnabled()&&publicProductAllowed(pricing.FIELD_GUIDE_ID))items.push(pricing.fieldGuideProduct());
+  if(dunePassEnabled()&&publicProductAllowed(DUNE_PASS_ID))items.push(pricing.dunePassProduct());
   return {items:items.map(withCategory),degraded};
 }
 async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
@@ -58,7 +60,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const creatorMutation=creator.creatorEnabled()&&p[0]==='creator'&&['POST','PATCH'].includes(method);
   const collectibleMutation=['POST','DELETE'].includes(method)&&p[0]==='checkouts'&&p[2]==='collectible'&&!p[3];
   const portalLogout=method==='POST'&&path==='session/logout';
-  if(method!=='GET'&&!(collectibleMutation||creatorMutation||method==='PATCH'&&path==='manage/storefront'||pricing.digitalPocEnabled()&&(pricingMutation||portalLogout||financeMutation)||creator.creatorEnabled()&&portalLogout||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
+  if(method!=='GET'&&!(collectibleMutation||creatorMutation||method==='PATCH'&&path==='manage/storefront'||(pricing.digitalPocEnabled()||dunePassEnabled())&&(pricingMutation||portalLogout||financeMutation)||creator.creatorEnabled()&&portalLogout||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
   if(method==='GET'&&p[0]==='collectibles'&&p[1]&&['metadata','artwork'].includes(p[2])&&!p[3]){
     const row=collectibles.publicCollectible(p[1]);
     if(p[2]==='metadata')return Response.json(JSON.parse(row.metadata),{headers:{'Cache-Control':'public,max-age=31536000,immutable'}});
@@ -74,12 +76,13 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='GET'&&p[0]==='catalog'&&p[1]==='products'&&p[2]) {
     const identifier=p[2]==='gid:'&&p[3]==='shopify'?`gid://${p.slice(3).join('/')}`:p.slice(2).join('/');
     if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier)){if(!publicProductAllowed(pricing.FIELD_GUIDE_ID))throw new HttpError(404,'NOT_FOUND');return json(withCategory(pricing.fieldGuideProduct()));}
+    if(dunePassEnabled()&&[DUNE_PASS_ID,DUNE_PASS_SLUG].includes(identifier)){if(!publicProductAllowed(DUNE_PASS_ID))throw new HttpError(404,'NOT_FOUND');return json(withCategory(pricing.dunePassProduct()));}
     const product=catalogProvider()==='shopify'?await shopifyProduct(identifier):d.product(identifier);
     if(!publicProductAllowed(product.id))throw new HttpError(404,'NOT_FOUND');
     if(catalogProvider()==='shopify'&&!await creator.catalogVisible(product.id))throw new HttpError(404,'NOT_FOUND');
     return json(withCategory(product as CatalogItem));
   }
-  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&!creator.creatorEnabled()&&path!=='manage/storefront') throw new HttpError(404,'PREVIEW_ONLY');
+  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&!dunePassEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&!creator.creatorEnabled()&&path!=='manage/storefront') throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);
   if(method!=='GET') browserMutation(req);
   if(path==='manage/storefront'){
@@ -99,7 +102,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     if(['POST','DELETE'].includes(method)){const input=method==='POST'?await body(req):{};const result=d.idem(a,'collectible.'+method,key(req),{id:p[1],input},sql=>({status:200,data:method==='POST'?collectibles.optInCollectible(sql,a,p[1],input,proof):collectibles.cancelCollectible(sql,a,p[1],proof)}));return json(result.data,result.status);}
   }
   if(method==='GET'&&path==='me/collectibles')return json(collectibles.listCollectibles(a,{anonymous:anonymousToken(req),paid:paidAccess(req)}));
-  if(method==='GET'&&path==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes,portalAuthenticated:!!a.portalAuthenticated,portalMember:!!a.portalMember},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
+  if(method==='GET'&&path==='me') return json({kind:a.kind,userId:a.userId||null,roles:a.roles,scopes:a.scopes,portalAuthenticated:!!a.portalAuthenticated,portalMember:!!a.portalMember,dunePassActive:!!(a.portalAuthenticated&&a.userId&&activeDuneAccess(a.userId,duneEnvironment()))},200,a.kind==='guest'&&!anonymousToken(req)?{'Set-Cookie':anonymousCookie(token())}:undefined);
   if(method!=='GET'&&a.kind==='guest'&&!anonymousToken(req)) throw new HttpError(401,'ANONYMOUS_SESSION_REQUIRED');
   if(creator.creatorEnabled()&&p[0]==='creator'){
     const input=method==='GET'?undefined:await body(req);
@@ -149,9 +152,11 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   }
   if(method==='POST'&&path==='digital/free-claims') {
     const input=await body(req); if(typeof input.quoteId!=='string')throw new HttpError(422,'QUOTE_ID_REQUIRED');assertPublicQuote(input.quoteId);
+    const quote=db().query('SELECT product_id FROM price_quotes WHERE id=?1',[input.quoteId]).rows[0];
+    if(quote?.product_id===DUNE_PASS_ID)return json(claimDunePass(a,input.quoteId),201);
     return json(pricing.freeClaim(a,input.quoteId),201);
   }
-  if(method==='GET'&&path==='digital/library') return json({items:[...pricing.digitalLibrary(a),...paid.paidLibrary(a,paidAccess(req))]});
+  if(method==='GET'&&path==='digital/library') return json({items:[...pricing.digitalLibrary(a),...paid.paidLibrary(a,paidAccess(req)),...dunePassLibrary(a)]});
   if(method==='GET'&&p[0]==='digital'&&p[1]==='grants'&&p[2]&&p[3]==='download') return pricing.download(a,p[2]);
   if(method==='GET'&&p[0]==='digital'&&p[1]==='paid-grants'&&p[2]&&p[3]==='download')return paid.paidDownload(a,p[2],paidAccess(req));
   if(method==='GET'&&path==='finance/overview')return json(finance.financeOverview(a));
@@ -194,7 +199,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='POST'&&p[0]==='finance'&&p[1]==='creator-allocations'&&p[2]&&p[3]==='record-payment'){
     const input=await body(req);return financeWrite(req,a,'finance.creator.payment',{id:p[2],input},()=>finance.recordCreatorPayment(a,p[2],input.paymentRef));
   }
-  if(appMode()==='preview'&&!(portalLogout&&(pricing.digitalPocEnabled()||creator.creatorEnabled()))) {
+  if(appMode()==='preview'&&!(portalLogout&&(pricing.digitalPocEnabled()||dunePassEnabled()||creator.creatorEnabled()))) {
     if(method!=='GET')throw new HttpError(403,'PREVIEW_READ_ONLY');
     throw new HttpError(404,'PREVIEW_ONLY');
   }
