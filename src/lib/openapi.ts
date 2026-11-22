@@ -111,6 +111,7 @@ schemas.StorefrontUpdate={type:'object',required:['expectedRevision','slots'],ad
 paths['/api/v1/manage/storefront'].patch.parameters=[key];
 paths['/api/v1/manage/storefront'].patch.description='Human manager session only. Browser requests require the configured APP_ORIGIN Origin. A reused Idempotency-Key returns the original result; stale expectedRevision returns 409. No agent credential can edit featured products.';
 schemas.CatalogProduct.properties.category={type:['string','null'],enum:['apparel','drinkware','books-zines','desk-objects',null],description:'Store editorial category. Unmapped products are null and remain visible under All products.'};
+schemas.CatalogProduct.properties.body.properties.companion={type:'object',description:'Optional Shopify commerce.companion_title, commerce.companion_description, and commerce.companion_url metafields. Omitted when title or valid HTTPS URL is unavailable.',required:['title','url'],properties:{title:{type:'string',maxLength:160},description:{type:'string',maxLength:1000},url:{type:'string',format:'uri',pattern:'^https://',description:'HTTPS URL without embedded credentials.'}}};
 const string=(minLength=1,maxLength=500)=>({type:'string',minLength,maxLength});
 const money={type:'integer',minimum:0,maximum:10000000,description:'USD minor units'};
 const body=schemas.CreatorSubmissionBody;body.additionalProperties=false;

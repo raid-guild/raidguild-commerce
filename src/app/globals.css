@@ -55,6 +55,10 @@ h3 { font-size:24px; font-weight:800; }
 .product-gallery-dialog-controls:first-child { justify-content:flex-end; }
 .product-gallery-dialog-controls button { padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:var(--card); color:var(--foreground); cursor:pointer; }
 .product-detail-copy h2 { font-size:20px; margin:0 0 12px; }
+.product-companion { padding:20px; }
+.product-companion h2 { font-size:20px; margin:8px 0; }
+.product-companion p { margin:0 0 12px; color:var(--muted-foreground); line-height:1.55; }
+.product-companion a { font-weight:700; text-decoration:underline; overflow-wrap:anywhere; }
 .product-detail-copy p,.product-description-rich { color:var(--muted-foreground); line-height:1.55; }
 .product-description-rich > *:first-child { margin-top:0; }
 .product-description-rich a { text-decoration:underline; }

@@ -6,9 +6,10 @@ import { Readable } from 'node:stream';
 import { db, tx } from './db';
 import { type Actor, HttpError, id, requireUser } from './security';
 import { shopifyProduct, type ShopifyProduct } from './shopify';
-import { paidCheckoutReadiness, physicalTestCheckoutReadiness, physicalTestEvidence } from './config';
+import { paidCheckoutReadiness, dunePaidReadiness, physicalTestCheckoutReadiness, physicalTestEvidence } from './config';
 import { assertBoundProductCurrent } from './creator';
 import { physicalPrice } from './physical-price';
+import {DUNE_PASS_ID,DUNE_PASS_SLUG,activeDuneAccess,duneEnvironment,dunePassEnabled,duneFreeReady,duneSuggestedMinor,requirePortalBuyer} from './access-entitlements';
 
 export const FIELD_GUIDE_ID = 'rg:digital:field-guide-pdf';
 export const FIELD_GUIDE_SLUG = 'raidguild-field-guide-pdf';
@@ -52,6 +53,10 @@ export function fieldGuideProduct() {
     },
   };
 }
+export function dunePassProduct(){
+  const suggested=duneSuggestedMinor();
+  return {id:DUNE_PASS_ID,slug:DUNE_PASS_SLUG,revision:1,source:'local-digital' as const,body:{title:'Dune Relay — The Continuing Journey',description:'Unlock Chapter 5 and future Dune Relay chapters as they are released. A RaidGuild Portal account is required. Choose what to contribute, including $0.',type:'digital' as const,priceMinor:suggested,currency:'USD',image:'/dune-relay-pass.svg',pricing:{kind:'suggested' as const,suggestedMinor:suggested,minimumMinor:0,freeRequiresPortal:true,freeClaimReady:duneFreeReady()},deliveryKind:'entitlement' as const,variants:[] as {id:string;title:string;available:boolean;priceMinor:number;currency:string}[]}};
+}
 
 export function discountBps(a: Actor): number {
   return buyerDiscount(a).bps;
@@ -94,9 +99,26 @@ export function assetReady():boolean {try { configuredAsset(); return true; } ca
 export function currentAsset(){return configuredAsset()}
 
 export async function createQuote(a:Actor,input:unknown) {
-  if(!digitalPocEnabled()&&!(process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true')) throw new HttpError(404,'NOT_FOUND');
+  if(!digitalPocEnabled()&&!dunePassEnabled()&&!(process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true')) throw new HttpError(404,'NOT_FOUND');
   const body=input as {productId?:unknown;variantId?:unknown;amountMinor?:unknown;checkoutIntent?:unknown};
   if(!body||typeof body.productId!=='string') throw new HttpError(422,'INVALID_QUOTE');
+  if(body.productId===DUNE_PASS_ID||body.productId===DUNE_PASS_SLUG){
+    if(!dunePassEnabled())throw new HttpError(404,'NOT_FOUND');
+    const userId=requirePortalBuyer(a),environment=duneEnvironment();
+    if(body.variantId!==undefined||body.amountMinor!==undefined&&(!Number.isSafeInteger(body.amountMinor)||Number(body.amountMinor)<0||Number(body.amountMinor)>10_000_000))throw new HttpError(422,'INVALID_AMOUNT');
+    const suggested=duneSuggestedMinor();
+    const amount=body.amountMinor===undefined?0:Number(body.amountMinor);
+    if(amount===0&&!duneFreeReady())throw new HttpError(503,'DUNE_FREE_CLAIM_NOT_READY');
+    if(activeDuneAccess(userId,environment))return {id:null,productId:DUNE_PASS_ID,variantId:null,baseMinor:suggested,requestedMinor:amount,discountBps:0,finalMinor:0,status:'already_unlocked',reason:null,currency:'USD',expiresInSeconds:0};
+    const feeBps=Number(process.env.DIGITAL_PAYMENT_FEE_BPS||290),fixed=Number(process.env.DIGITAL_PAYMENT_FEE_FIXED_MINOR||30);
+    const floor=floorMinor(0,0,feeBps,fixed);
+    const readiness=amount>0?dunePaidReadiness():[];
+    const status=amount===0?'ready_free':amount<floor?'below_payment_cost':readiness.length?'paid_checkout_unavailable':'ready_paid';
+    const reason=status==='below_payment_cost'?'PAYMENT_COST_FLOOR':status==='paid_checkout_unavailable'?readiness[0]:null;
+    const quote={id:id('quo'),productId:DUNE_PASS_ID,variantId:null,baseMinor:suggested,requestedMinor:amount,discountBps:0,finalMinor:amount,status,reason,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS};
+    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,NULL,'USD',?5,?6,0,?7,?8,?9,?10,?11,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,userId,DUNE_PASS_ID,suggested,amount,amount===0?0:floor,amount,status,reason,{environment,deliveryKind:'entitlement',capability:'dune-relay:campaign-pass'}]));
+    return quote;
+  }
   if(body.productId===FIELD_GUIDE_ID||body.productId===FIELD_GUIDE_SLUG) {
     if(!digitalPocEnabled())throw new HttpError(404,'NOT_FOUND');
     if(body.variantId!==undefined||body.amountMinor!==undefined&&(!Number.isSafeInteger(body.amountMinor)||Number(body.amountMinor)<0||Number(body.amountMinor)>10_000_000)) throw new HttpError(422,'INVALID_AMOUNT');
