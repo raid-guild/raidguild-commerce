@@ -60,7 +60,7 @@ export function createSession(sql: Sql, userId: string, portalCreator=false, por
   sql.query("INSERT INTO sessions(token_hash,user_id,expires_at,portal_creator_until,portal_authenticated_until,portal_member_until) VALUES(?1,?2,datetime(CURRENT_TIMESTAMP,'+7 days'),CASE WHEN ?3 THEN datetime(CURRENT_TIMESTAMP,'+1 hour') ELSE NULL END,CASE WHEN ?4 THEN datetime(CURRENT_TIMESTAMP,'+1 hour') ELSE NULL END,CASE WHEN ?5 THEN datetime(CURRENT_TIMESTAMP,'+1 hour') ELSE NULL END)",[hash(raw),userId,portalCreator,portalAuthenticated,portalMember]);
   return raw;
 }
-export async function consumePortalLaunch(raw: string,currentUserId?:string): Promise<string> {
+export async function consumePortalLaunch(raw: string,currentUserId?:string,expectedState?:string): Promise<string> {
   if(identityProvider()!=='portal')throw new HttpError(403,'IDENTITY_PROVIDER_DISABLED');
   const issuer = process.env.PORTAL_ISSUER, secret = process.env.PORTAL_LAUNCH_SECRET, audience = process.env.PORTAL_AUDIENCE || 'commerce';
   if (!issuer || !secret) throw new HttpError(503,'PORTAL_NOT_CONFIGURED');
@@ -71,8 +71,10 @@ export async function consumePortalLaunch(raw: string,currentUserId?:string): Pr
   } catch { throw new HttpError(401,'INVALID_LAUNCH'); }
   if (payload.typ!=='portal_module_launch' || payload.moduleSlug!=='commerce' || typeof payload.jti!=='string' || (typeof payload.userID!=='string' && typeof payload.userID!=='number') || payload.sub!==`user:${payload.userID}` || !Array.isArray(payload.scopes) || !payload.scopes.includes('profile:read') || typeof payload.iat!=='number' || typeof payload.exp!=='number' || payload.exp-payload.iat>600 || payload.exp<=payload.iat || payload.iat>Date.now()/1000+30) throw new HttpError(401,'INVALID_LAUNCH');
   const portalId = String(payload.userID);
+  if(expectedState!==undefined&&payload.launchState!==expectedState)throw new HttpError(401,'LAUNCH_STATE_MISMATCH');
   const name = typeof payload.name==='string' ? payload.name : 'RaidGuild member';
   return tx(sql => {
+    if(expectedState!==undefined){const intent=sql.query("UPDATE commerce_launch_intents SET consumed_at=CURRENT_TIMESTAMP WHERE nonce_hash=?1 AND consumed_at IS NULL AND expires_at>CURRENT_TIMESTAMP RETURNING return_path",[hash(expectedState)]).rows[0];if(!intent)throw new HttpError(401,'LAUNCH_INTENT_EXPIRED');}
     const consumed = sql.query('INSERT INTO consumed_launches(issuer,jti) VALUES(?1,?2) ON CONFLICT DO NOTHING RETURNING jti',[issuer,payload.jti]);
     if (!consumed.rowCount) throw new HttpError(409,'LAUNCH_REPLAYED');
     let identity = sql.query('SELECT user_id FROM external_identities WHERE issuer=?1 AND portal_user_id=?2',[issuer,portalId]);

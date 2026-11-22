@@ -4,6 +4,7 @@ export const CATALOG_CATEGORIES = [
   {id:'drinkware',label:'Drinkware'},
   {id:'books-zines',label:'Books & zines'},
   {id:'desk-objects',label:'Desk objects'},
+  {id:'games',label:'Games'},
 ] as const;
 
 export type CatalogCategory = typeof CATALOG_CATEGORIES[number]['id'];
@@ -16,6 +17,7 @@ const byId:Record<string,CatalogCategory> = {
   'gid://shopify/Product/15478713417860':'drinkware', // Printful pint glass
   'gid://shopify/Product/15469971701892':'books-zines', // Lulu printed Field Guide
   'rg:digital:field-guide-pdf':'books-zines',
+  'rg:digital:dune-relay-pass':'games',
   'demo_polo':'apparel',
   'demo_hoodie':'apparel',
   'demo_field-guide':'books-zines',
