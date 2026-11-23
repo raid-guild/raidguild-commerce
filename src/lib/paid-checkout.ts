@@ -13,6 +13,7 @@ import { shopifyProduct } from './shopify';
 import { requireCurrentPhysicalPrice } from './physical-price';
 import { createPaidDraft, readDraftStatus, shopDomain, verifyDigitalVariant, verifyPhysicalVariant, verifyRecoverableDraft, type DraftStatus } from './shopify-admin';
 import { type Actor, hash, HttpError, id, token } from './security';
+import {contributionCheckoutByWebhook,reconcileContributionCheckout} from './member-contributions';
 
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const money=(value:{amount:string;currencyCode:string}|undefined):number|null=>{
@@ -189,10 +190,11 @@ export async function processWebhookInbox():Promise<boolean>{
   const row=db().query("UPDATE shopify_webhook_inbox SET status='processing',claimed_at=CURRENT_TIMESTAMP,attempts=attempts+1 WHERE delivery_id=(SELECT delivery_id FROM shopify_webhook_inbox WHERE status='pending' AND next_attempt_at<=CURRENT_TIMESTAMP ORDER BY received_at LIMIT 1) RETURNING *").rows[0];
   if(!row)return false;
   const checkoutId=matchedCheckoutId(row.payload);
+  const contributionId=contributionCheckoutByWebhook(row.payload);
   // Other Shopify products share this shop. The periodic Admin readback covers
   // out-of-order refunds before an order has been bound to our checkout.
-  if(!checkoutId){db().query("UPDATE shopify_webhook_inbox SET status='ignored',error_code='UNMATCHED_ORDER',processed_at=CURRENT_TIMESTAMP WHERE delivery_id=?1",[row.delivery_id]);return true;}
-  try{await reconcileCheckout(checkoutId);
+  if(!checkoutId&&!contributionId){db().query("UPDATE shopify_webhook_inbox SET status='ignored',error_code='UNMATCHED_ORDER',processed_at=CURRENT_TIMESTAMP WHERE delivery_id=?1",[row.delivery_id]);return true;}
+  try{if(contributionId)await reconcileContributionCheckout(contributionId);else await reconcileCheckout(checkoutId!);
     db().query("UPDATE shopify_webhook_inbox SET status='processed',processed_at=CURRENT_TIMESTAMP WHERE delivery_id=?1",[row.delivery_id]);
   }catch(e){
     const code=e instanceof HttpError?e.code:'RECONCILE_FAILED';

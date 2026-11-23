@@ -157,3 +157,13 @@ for(const resource of ['metadata','artwork'])paths[`/api/v1/collectibles/{public
 schemas.FinanceOverview.properties.collectibleGas={type:'array',description:'Odyssy-only actual chain fees in wei with transaction evidence; no automatic USD expense or duplicate deduction. Sepolia fees are test ETH.',items:{type:'object'}};
 
 paths['/api/v1/finance/collectible-gas.csv']={get:{...financeCsvGet('Export all actual mint gas evidence in wei; no USD valuation'),operationId:'get_finance_collectible_gas_csv',tags:['Finance'],'x-runtime':'hosted','x-agent-scopes-any':['finance:read:odyssy','finance:prepare:odyssy']}};
+
+// Dedicated Participation-authorized Shopify TEST checkout; never use the
+// Field Guide digital checkout, its grants, or its receipt delivery path.
+Object.assign(spec.components.securitySchemes,{participationCheckoutKey:{type:'http',scheme:'bearer',description:'Dedicated Participation-to-Commerce member-contribution checkout credential.'}});
+paths['/api/v1/member-contributions/checkouts']={post:{
+ summary:'Create an isolated one-time Shopify test invoice for a canonical DAO member',
+ operationId:'create_member_contribution_test_checkout',tags:['Member contributions'],'x-runtime':'hosted',
+ security:[{participationCheckoutKey:[]}],requestBody:request({type:'object',required:['schemaVersion','authorizationId','environment','portalIssuer','portalUserId','planKey','periodKey','currency','amountMinor','receiptEmail','authorizedAt','authorizationExpiresAt'],properties:{schemaVersion:{const:1},authorizationId:{type:'string',format:'uuid'},environment:{const:'shopify_test'},portalIssuer:{type:'string'},portalUserId:{type:'string'},planKey:{type:'string'},periodKey:{type:'string',pattern:'^\\d{4}-\\d{2}$'},currency:{const:'USD'},amountMinor:{type:'integer',minimum:2000,maximum:20000,multipleOf:2000},receiptEmail:{type:'string',format:'email'},authorizedAt:{type:'string',format:'date-time'},authorizationExpiresAt:{type:'string',format:'date-time'}}}),
+ responses:{'201':response('One test checkout for the immutable authorization'),'401':error,'409':error,'422':error,'503':error}
+}};

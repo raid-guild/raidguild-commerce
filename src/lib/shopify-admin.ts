@@ -52,6 +52,12 @@ export async function verifyDigitalVariant(variantId:string):Promise<void>{
   const result=await adminGraphql<{node:{id?:string;inventoryItem?:{requiresShipping?:boolean}}|null}>(variantQuery,{id:variantId});
   if(result.node?.id!==variantId||result.node.inventoryItem?.requiresShipping!==false)throw new HttpError(409,'DIGITAL_VARIANT_NOT_VERIFIED');
 }
+export async function verifyContributionVariant(variantId:string,productId:string,amountMinor:number):Promise<void>{
+  if(!variantPattern.test(variantId)||!/^gid:\/\/shopify\/Product\/[1-9][0-9]{0,19}$/.test(productId))throw new HttpError(422,'INVALID_CONTRIBUTION_PRODUCT');
+  const result=await adminGraphql<{node:{id?:string;price?:string;inventoryItem?:{requiresShipping?:boolean};product?:{id?:string;status?:string}}|null}>(variantQuery,{id:variantId});
+  const item=result.node,price=item?.price;
+  if(item?.id!==variantId||item.inventoryItem?.requiresShipping!==false||item.product?.id!==productId||item.product.status!=='ACTIVE'||!price||!/^[0-9]+(\.[0-9]{1,2})?$/.test(price)||Math.round(Number(price)*100)!==amountMinor)throw new HttpError(409,'CONTRIBUTION_VARIANT_NOT_VERIFIED');
+}
 export async function verifyPhysicalVariant(variantId:string,productId:string,amountMinor:number):Promise<void>{
   if(!variantPattern.test(variantId))throw new HttpError(422,'INVALID_VARIANT_ID');
   const result=await adminGraphql<{node:{id?:string;price?:string;inventoryItem?:{requiresShipping?:boolean};product?:{id?:string;status?:string}}|null}>(variantQuery,{id:variantId});
@@ -84,7 +90,7 @@ export async function readDraftStatus(draftId:string):Promise<DraftStatus>{
 const recoveryQuery=`query CommerceDraftRecovery($id: ID!) {
  draftOrder(id:$id) { id status email invoiceUrl order { id } customAttributes { key value } acceptAutomaticDiscounts allowDiscountCodesInCheckout lineItems(first:2) { nodes { quantity requiresShipping variant { id } priceOverride { amount currencyCode } originalTotalSet { shopMoney { amount currencyCode } } discountedTotalSet { shopMoney { amount currencyCode } } totalDiscountSet { shopMoney { amount currencyCode } } appliedDiscount { valueType value title } } } }
 }`;
-export async function verifyRecoverableDraft(draftId:string,expected:{checkoutId:string;email:string;variantId:string;amountMinor:number;physical?:boolean;baseMinor?:number;discountMinor?:number}):Promise<{status:'OPEN'|'COMPLETED';invoiceUrl:string|null}>{
+export async function verifyRecoverableDraft(draftId:string,expected:{checkoutId:string;email:string;variantId:string;amountMinor:number;physical?:boolean;baseMinor?:number;discountMinor?:number;strictNoDiscount?:boolean}):Promise<{status:'OPEN'|'COMPLETED';invoiceUrl:string|null}>{
   if(!draftPattern.test(draftId))throw new HttpError(422,'INVALID_DRAFT_ID');
   const result=await adminGraphql<{draftOrder:{id:string;status:string;email:string|null;invoiceUrl:string|null;order:{id:string}|null;customAttributes:{key:string;value:string|null}[];acceptAutomaticDiscounts?:boolean;allowDiscountCodesInCheckout?:boolean;lineItems:{nodes:{quantity:number;requiresShipping:boolean;variant:{id:string}|null;priceOverride:{amount:string;currencyCode:string}|null;originalTotalSet:{shopMoney:{amount:string;currencyCode:string}};discountedTotalSet?:{shopMoney:{amount:string;currencyCode:string}};totalDiscountSet?:{shopMoney:{amount:string;currencyCode:string}};appliedDiscount?:{valueType:string;value:number;title:string}|null}[]}}|null}>(recoveryQuery,{id:draftId});
   const draft=result.draftOrder,lines=draft?.lineItems?.nodes;
@@ -92,6 +98,7 @@ export async function verifyRecoverableDraft(draftId:string,expected:{checkoutId
   const discount=expected.physical?(expected.discountMinor??0):0;
   if(!draft||draft.id!==draftId||!['OPEN','COMPLETED'].includes(draft.status)||draft.email?.toLowerCase()!==expected.email.toLowerCase()||draft.customAttributes?.filter(x=>x.key==='rg_commerce_checkout_id'&&x.value===expected.checkoutId).length!==1||lines?.length!==1||line?.variant?.id!==expected.variantId||line.quantity!==1||line.requiresShipping!==!!expected.physical||(expected.physical&&line.priceOverride!==null)||price?.currencyCode!=='USD'||Math.round(Number(price?.amount)*100)!==(expected.physical?(expected.baseMinor??expected.amountMinor):expected.amountMinor))throw new HttpError(409,'DRAFT_RECOVERY_MISMATCH');
   if(expected.physical&&(draft.acceptAutomaticDiscounts!==false||draft.allowDiscountCodesInCheckout!==false||Math.round(Number(line.discountedTotalSet?.shopMoney?.amount)*100)!==expected.amountMinor||Math.round(Number(line.totalDiscountSet?.shopMoney?.amount)*100)!==discount||Boolean(line.appliedDiscount)!==Boolean(discount)||discount>0&&(line.appliedDiscount?.valueType!=='FIXED_AMOUNT'||Math.round(Number(line.appliedDiscount.value)*100)!==discount)))throw new HttpError(409,'DRAFT_RECOVERY_MISMATCH');
+  if(expected.strictNoDiscount&&(draft.acceptAutomaticDiscounts!==false||draft.allowDiscountCodesInCheckout!==false||Boolean(line.appliedDiscount)||Math.round(Number(line.totalDiscountSet?.shopMoney?.amount)*100)!==0||Math.round(Number(line.discountedTotalSet?.shopMoney?.amount)*100)!==expected.amountMinor))throw new HttpError(409,'DRAFT_DISCOUNT_MISMATCH');
   if(draft.status==='COMPLETED'){
     if(!/^gid:\/\/shopify\/Order\/[1-9][0-9]{0,19}$/.test(draft.order?.id||''))throw new HttpError(409,'DRAFT_RECOVERY_MISMATCH');
     return {status:'COMPLETED',invoiceUrl:null};
