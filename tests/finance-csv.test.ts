@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { db } from '../src/lib/db';
-import { financeCostsCsv, financeCsv, financeExceptionsCsv, financePoliciesCsv, financeStatementsCsv } from '../src/lib/finance';
+import { financeCostCreditsCsv, financeCostsCsv, financeCsv, financeExceptionsCsv, financePoliciesCsv, financeStatementsCsv } from '../src/lib/finance';
 import { createSession, hash } from '../src/lib/security';
 import { GET as apiGet } from '../src/app/api/v1/[...path]/route';
 import type { Actor } from '../src/lib/security';
@@ -28,11 +28,12 @@ function statement(id:string,status:string,values:Record<string,number>=totals){
 describe('finance CSV exports',()=>{
   it('returns fixed headers when records are empty and applies the role matrix',()=>{
     expect(financeCostsCsv(preparer).startsWith('id,checkout_id,checkout_mode,category,amount_minor,currency,status,evidence_ref,entered_by,verified_by,effective_on,created_at,verified_at\r\n')).toBe(true);
+    expect(financeCostCreditsCsv(preparer).startsWith('id,source_key,original_cost_id,checkout_mode,amount_minor,currency,status,evidence_ref,entered_by,verified_by,effective_on,created_at,verified_at\r\n')).toBe(true);
     expect(financeExceptionsCsv(approver).startsWith('code,checkout_id,webhook_id\r\n')).toBe(true);
     expect(financePoliciesCsv(preparer).startsWith('id,effective_from,fee_bps,minimum_fee_minor,currency,fee_mode,fee_basis,reserve_bps,approved_by,evidence_ref,created_at\r\n')).toBe(true);
     expect(financeStatementsCsv(guild).startsWith('id,period_start,period_end,version,status,net_sales_minor,product_sales_minor,product_refunds_minor,buyer_shipping_collected_minor,fee_base_minor,verified_costs_minor,admin_fee_minor,reserve_minor,payable_minor,currency,payment_ref\r\n')).toBe(true);
     expect(financeStatementsCsv(preparer)).toContain('payment_ref,policy_id,prepared_by,approved_by,approved_at,paid_at,created_at\r\n');
-    for(const actor of [guild,guildApprover])for(const exportCsv of [financeCostsCsv,financeExceptionsCsv,financePoliciesCsv])expect(()=>exportCsv(actor)).toThrowError(expect.objectContaining({code:'FINANCE_ROLE_REQUIRED'}));
+    for(const actor of [guild,guildApprover])for(const exportCsv of [financeCostsCsv,financeCostCreditsCsv,financeExceptionsCsv,financePoliciesCsv])expect(()=>exportCsv(actor)).toThrowError(expect.objectContaining({code:'FINANCE_ROLE_REQUIRED'}));
     for(const actor of [{kind:'guest',key:'guest',roles:[],scopes:[]},{kind:'user',key:'manager',roles:['manager'],scopes:[]} ] as Actor[])for(const exportCsv of [financeCsv,financeCostsCsv,financeExceptionsCsv,financePoliciesCsv,financeStatementsCsv])expect(()=>exportCsv(actor)).toThrowError(expect.objectContaining({code:'FINANCE_ROLE_REQUIRED'}));
   });
 

@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { db, tx } from './db';
 import { type Actor, HttpError, id, requireUser } from './security';
 import { shopifyProduct, type ShopifyProduct } from './shopify';
-import { paidCheckoutReadiness, dunePaidReadiness, physicalTestCheckoutReadiness, physicalTestEvidence } from './config';
+import { paidCheckoutReadiness, dunePaidReadiness, physicalCheckoutReadiness, physicalCheckoutEvidence, physicalCheckoutMode } from './config';
 import { assertBoundProductCurrent } from './creator';
 import { physicalPrice } from './physical-price';
 import {DUNE_PASS_ID,DUNE_PASS_SLUG,activeDuneAccess,duneEnvironment,dunePassEnabled,duneFreeReady,duneSuggestedMinor,requirePortalBuyer} from './access-entitlements';
@@ -99,7 +99,7 @@ export function assetReady():boolean {try { configuredAsset(); return true; } ca
 export function currentAsset(){return configuredAsset()}
 
 export async function createQuote(a:Actor,input:unknown) {
-  if(!digitalPocEnabled()&&!dunePassEnabled()&&!(process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true')) throw new HttpError(404,'NOT_FOUND');
+  if(!digitalPocEnabled()&&!dunePassEnabled()&&!(process.env.APP_MODE==='preview'&&(process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'||process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT==='true'))) throw new HttpError(404,'NOT_FOUND');
   const body=input as {productId?:unknown;variantId?:unknown;amountMinor?:unknown;checkoutIntent?:unknown};
   if(!body||typeof body.productId!=='string') throw new HttpError(422,'INVALID_QUOTE');
   if(body.productId===DUNE_PASS_ID||body.productId===DUNE_PASS_SLUG){
@@ -141,13 +141,14 @@ export async function createQuote(a:Actor,input:unknown) {
   if(product.body.type!=='physical') throw new HttpError(422,'UNSUPPORTED_PRODUCT');
   const variant=product.body.variants.find(v=>v.id===body.variantId);
   if(!variant||!variant.available||variant.currency!=='USD') throw new HttpError(422,'UNAVAILABLE_VARIANT');
-  if(body.checkoutIntent==='shopify_test'){
-    const reasons=physicalTestCheckoutReadiness(product.id);
-    const evidence=physicalTestEvidence(product.id);
-    const price=physicalPrice(a,product.id,variant.id,variant.priceMinor,'shopify_test');
-    const status=reasons.length?'physical_test_unavailable':price.status;
-    const quote={id:id('quo'),productId:product.id,variantId:variant.id,baseMinor:variant.priceMinor,requestedMinor:null,discountBps:price.discountBps,discountMinor:price.discountMinor,finalMinor:status==='ready_physical_test'?price.finalMinor:null,status,reason:reasons[0]||price.reason,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS,checkoutMode:'shopify_test',simulation:true,tier:price.tier,floorApplied:price.floorApplied};
-    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,?5,'USD',?6,NULL,?7,NULL,?8,?9,?10,?11,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,product.id,variant.id,variant.priceMinor,price.discountBps,quote.finalMinor,status,quote.reason,{checkoutMode:'shopify_test',provider:evidence?.provider||null,holdReference:evidence?.holdReference||null,shippingReference:evidence?.shippingReference||null,productTitle:product.body.title,variantTitle:variant.title,costFingerprint:price.costFingerprint,costVerified:price.costVerified,buyerShippingVerified:price.buyerShippingVerified,tier:price.tier,retailMinor:variant.priceMinor,discountMinor:price.discountMinor,floorApplied:price.floorApplied}]));
+  if(body.checkoutIntent==='shopify_test'||body.checkoutIntent==='live'){
+    const mode=body.checkoutIntent;
+    const reasons=mode!==physicalCheckoutMode()?['PHYSICAL_CHECKOUT_MODE_MISMATCH']:physicalCheckoutReadiness(product.id,mode);
+    const evidence=physicalCheckoutEvidence(product.id,mode);
+    const price=physicalPrice(a,product.id,variant.id,variant.priceMinor,mode);
+    const status=reasons.length?(mode==='live'?'physical_live_unavailable':'physical_test_unavailable'):price.status;
+    const quote={id:id('quo'),productId:product.id,variantId:variant.id,baseMinor:variant.priceMinor,requestedMinor:null,discountBps:price.discountBps,discountMinor:price.discountMinor,finalMinor:status==='ready_physical_test'||status==='ready_physical_live'?price.finalMinor:null,status,reason:reasons[0]||price.reason,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS,checkoutMode:mode,simulation:mode==='shopify_test',tier:price.tier,floorApplied:price.floorApplied};
+    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,?5,'USD',?6,NULL,?7,NULL,?8,?9,?10,?11,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,product.id,variant.id,variant.priceMinor,price.discountBps,quote.finalMinor,status,quote.reason,{checkoutMode:mode,provider:evidence?.provider||null,holdReference:mode==='shopify_test'&&evidence&&'holdReference'in evidence?evidence.holdReference:null,shippingReference:evidence?.shippingReference||null,productTitle:product.body.title,variantTitle:variant.title,costFingerprint:price.costFingerprint,costVerified:price.costVerified,buyerShippingVerified:price.buyerShippingVerified,tier:price.tier,retailMinor:variant.priceMinor,discountMinor:price.discountMinor,floorApplied:price.floorApplied}]));
     return quote;
   }
   if(body.checkoutIntent!==undefined)throw new HttpError(422,'INVALID_CHECKOUT_INTENT');

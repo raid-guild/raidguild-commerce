@@ -23,20 +23,43 @@ export function financeOverview(a:Actor){
     launchPolicyProposal:odyssy?LAUNCH_POLICY_PROPOSAL:null,
     collectibleGas:odyssy?db().query("SELECT r.public_id,r.checkout_id,r.status,t.tx_hash,t.chain_id,t.gas_used,t.effective_gas_price,t.fee_wei FROM collectible_receipts r JOIN collectible_transactions t ON t.receipt_id=r.id ORDER BY t.updated_at DESC LIMIT 250").rows:[],
     events:odyssy?db().query("SELECT e.id,e.checkout_id,e.kind,e.amount_minor,e.currency,e.source,e.created_at,COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id ORDER BY e.created_at DESC LIMIT 250").rows:[],
-    costs:odyssy?db().query('SELECT id,checkout_id,category,amount_minor,status,evidence_ref,entered_by,verified_by,created_at FROM commerce_costs ORDER BY created_at DESC LIMIT 250').rows:[],
+    costs:odyssy?db().query('SELECT id,checkout_id,checkout_mode,category,amount_minor,status,evidence_ref,entered_by,verified_by,created_at FROM commerce_costs ORDER BY created_at DESC LIMIT 250').rows:[],
+    costCredits:odyssy?db().query('SELECT id,original_cost_id,checkout_mode,amount_minor,status,evidence_ref,entered_by,verified_by,effective_on,created_at FROM commerce_cost_credits ORDER BY created_at DESC LIMIT 250').rows:[],
     exceptions:odyssy?financeExceptions():[],
     policies:odyssy?db().query('SELECT * FROM settlement_policies ORDER BY effective_from DESC').rows:[],
     statements:odyssy?db().query('SELECT id,period_start,period_end,version,status,snapshot,prepared_by,approved_by,payment_ref FROM settlement_statements ORDER BY period_end DESC,version DESC LIMIT 100').rows:db().query("SELECT id,period_start,period_end,version,status,snapshot,payment_ref FROM settlement_statements WHERE status IN ('approved','paid') ORDER BY period_end DESC,version DESC LIMIT 100").rows.map(row=>({id:row.id,period_start:row.period_start,period_end:row.period_end,version:row.version,status:row.status,payment_ref:row.payment_ref,snapshot:{totals:{netSalesMinor:row.snapshot.totals.netSalesMinor,productSalesMinor:row.snapshot.totals.productSalesMinor,productRefundsMinor:row.snapshot.totals.productRefundsMinor,buyerShippingCollectedMinor:row.snapshot.totals.buyerShippingCollectedMinor,feeBaseMinor:row.snapshot.totals.feeBaseMinor,verifiedCostsMinor:row.snapshot.totals.verifiedCostsMinor,adminFeeMinor:row.snapshot.totals.adminFeeMinor,reserveMinor:row.snapshot.totals.reserveMinor,payableMinor:row.snapshot.totals.payableMinor},exceptions:[]}})),
     creatorAllocations:a.roles.some(role=>role==='guild_finance'||role==='guild_finance_approver')||agentHas(a,'finance:read:guild','guild_finance')?db().query('SELECT id,settlement_id,creator_ref,amount_minor,status,evidence_ref,payment_ref,entered_by,approved_by FROM creator_allocations ORDER BY created_at DESC LIMIT 250').rows:[],
+    physicalOrders:odyssy?db().query("SELECT id,product_id,variant_id,checkout_mode,status,amount_minor,shipping_minor,tax_minor,refunded_minor,refunded_shipping_minor,fulfillment_status,supplier_status,supplier_reference,tracking_reference,shopify_cancelled_at,product_snapshot FROM checkout_attempts WHERE product_kind='physical' ORDER BY created_at DESC LIMIT 250").rows.map(({product_snapshot,...row})=>({...row,provider:product_snapshot.provider,productTitle:product_snapshot.productTitle,variantTitle:product_snapshot.variantTitle})):[],
   };
 }
 export function financeExceptions(){
-  const missingFees=db().query("SELECT c.id checkout_id,'PAYMENT_FEE_MISSING' code FROM checkout_attempts c WHERE c.status IN ('paid','refunded') AND NOT EXISTS(SELECT 1 FROM commerce_costs x WHERE x.checkout_id=c.id AND x.category='payment_fee' AND x.status='verified')").rows;
+  const missingFees=db().query("SELECT c.id checkout_id,'PAYMENT_FEE_MISSING' code FROM checkout_attempts c WHERE c.checkout_mode='live' AND c.status IN ('paid','refunded') AND NOT EXISTS(SELECT 1 FROM commerce_costs x WHERE x.checkout_id=c.id AND x.category='payment_fee' AND x.status='verified')").rows;
   const physicalEvidence=db().query("SELECT id checkout_id,'SUPPLIER_COST_UNVERIFIED' code FROM checkout_attempts WHERE product_kind='physical' AND checkout_mode='shopify_test' AND status IN ('pending','paid','refunded','needs_review') AND COALESCE(json_extract(product_snapshot,'$.costVerified'),0)<>1 UNION ALL SELECT id checkout_id,'BUYER_SHIPPING_UNVERIFIED' code FROM checkout_attempts WHERE product_kind='physical' AND checkout_mode='shopify_test' AND status IN ('pending','paid','refunded','needs_review') AND COALESCE(json_extract(product_snapshot,'$.buyerShippingVerified'),0)<>1").rows;
   const unverified=db().query("SELECT checkout_id,'COST_UNVERIFIED' code FROM commerce_costs WHERE status='unverified'").rows;
   const checkouts=db().query("SELECT id checkout_id,'CHECKOUT_NEEDS_REVIEW' code FROM checkout_attempts WHERE status='needs_review'").rows;
   const webhooks=db().query("SELECT delivery_id webhook_id,'WEBHOOK_NEEDS_REVIEW' code FROM shopify_webhook_inbox WHERE status='needs_review'").rows;
-  return [...missingFees,...physicalEvidence,...unverified,...checkouts,...webhooks];
+  const supplier=db().query("SELECT id checkout_id,'SUPPLIER_COST_UNVERIFIED' code FROM checkout_attempts c WHERE c.product_kind='physical' AND c.checkout_mode='live' AND c.status IN ('paid','refunded') AND NOT EXISTS(SELECT 1 FROM commerce_costs x WHERE x.checkout_id=c.id AND x.category='production' AND x.status='verified') UNION ALL SELECT id checkout_id,'SUPPLIER_ROUTE_UNSUBMITTED' code FROM checkout_attempts c WHERE c.product_kind='physical' AND c.checkout_mode='live' AND c.status='paid' AND c.supplier_status='unsubmitted' UNION ALL SELECT id checkout_id,'SUPPLIER_EXCEPTION' code FROM checkout_attempts c WHERE c.product_kind='physical' AND c.checkout_mode='live' AND c.supplier_status IN ('failed','cancelled') UNION ALL SELECT id checkout_id,'CANCELLED_ORDER_NEEDS_REVIEW' code FROM checkout_attempts c WHERE c.product_kind='physical' AND c.checkout_mode='live' AND c.shopify_cancelled_at IS NOT NULL AND c.status='paid'").rows;
+  const unclassified=db().query("SELECT checkout_id,'UNCLASSIFIED_CHECKOUT_EVENT' code FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id WHERE c.checkout_mode IS NULL OR c.checkout_mode='unknown' UNION ALL SELECT checkout_id,'UNCLASSIFIED_COST' code FROM commerce_costs WHERE checkout_mode='unknown'").rows;
+  const pendingCredits=db().query("SELECT c.checkout_id,'COST_CREDIT_UNVERIFIED' code FROM commerce_cost_credits x JOIN commerce_costs c ON c.id=x.original_cost_id WHERE x.status='unverified'").rows;
+  return [...missingFees,...physicalEvidence,...supplier,...unclassified,...unverified,...pendingCredits,...checkouts,...webhooks];
+}
+export function recordPhysicalOperation(a:Actor,checkoutId:string,input:Record<string,unknown>){
+  const user=requireFinance(a,'finance_preparer');
+  const kind=input.kind;
+  if(!['supplier_ordered','supplier_failed','supplier_cancelled','supplier_shipped','supplier_delivered','note'].includes(String(kind)))throw new HttpError(422,'INVALID_SUPPLIER_EVENT');
+  const reference=text(input.reference,200),detail=input.detail===undefined?null:text(input.detail,500);
+  return tx(sql=>{
+    const checkout=sql.query("SELECT status,product_kind,supplier_status FROM checkout_attempts WHERE id=?1",[checkoutId]).rows[0];
+    if(!checkout||checkout.product_kind!=='physical')throw new HttpError(404,'CHECKOUT_NOT_FOUND');
+    if(checkout.status!=='paid'&&checkout.status!=='refunded')throw new HttpError(409,'ORDER_NOT_PAID');
+    const next:Record<string,string>={supplier_ordered:'ordered',supplier_failed:'failed',supplier_cancelled:'cancelled',supplier_shipped:'shipped',supplier_delivered:'delivered'};
+    if(kind==='supplier_shipped'&&!['ordered','shipped'].includes(checkout.supplier_status)||kind==='supplier_delivered'&&!['shipped','delivered'].includes(checkout.supplier_status))throw new HttpError(409,'SUPPLIER_STATUS_SEQUENCE');
+    const eventId=id('sop');
+    sql.query('INSERT INTO physical_order_events(id,checkout_id,event_kind,reference,detail,actor_key) VALUES(?1,?2,?3,?4,?5,?6)',[eventId,checkoutId,kind,reference,detail,a.key]);
+    if(kind!=='note')sql.query('UPDATE checkout_attempts SET supplier_status=?2,supplier_reference=CASE WHEN ?3=\'supplier_ordered\' THEN ?4 ELSE supplier_reference END,tracking_reference=CASE WHEN ?3=\'supplier_shipped\' THEN ?4 ELSE tracking_reference END,updated_at=CURRENT_TIMESTAMP WHERE id=?1',[checkoutId,next[String(kind)],kind,reference]);
+    sql.query('INSERT INTO audit_events(id,actor_key,action,resource_id,detail) VALUES(?1,?2,?3,?4,?5)',[id('evt'),a.key,'physical.supplier_event',checkoutId,{eventId,kind,reference,detail}]);
+    return {id:eventId,checkoutId,supplierStatus:next[String(kind)]||checkout.supplier_status};
+  });
 }
 export function enterCost(a:Actor,input:Record<string,unknown>){
   const user=requireFinance(a,'finance_preparer');
@@ -45,9 +68,12 @@ export function enterCost(a:Actor,input:Record<string,unknown>){
   const amount=integer(input.amountMinor,0,100_000_000),sourceKey=text(input.sourceKey,150),evidenceRef=text(input.evidenceRef,500);
   const checkoutId=input.checkoutId===null||input.checkoutId===undefined?null:text(input.checkoutId,100);
   return tx(sql=>{
-    const old=sql.query('SELECT id FROM commerce_costs WHERE source_key=?1',[sourceKey]);if(old.rowCount)throw new HttpError(409,'COST_SOURCE_EXISTS');
-    if(checkoutId&&!sql.query('SELECT 1 FROM checkout_attempts WHERE id=?1',[checkoutId]).rowCount)throw new HttpError(404,'CHECKOUT_NOT_FOUND');
-    const costId=id('cst');sql.query("INSERT INTO commerce_costs(id,source_key,checkout_id,category,amount_minor,currency,evidence_ref,entered_by) VALUES(?1,?2,?3,?4,?5,'USD',?6,?7)",[costId,sourceKey,checkoutId,category,amount,evidenceRef,user]);
+    const old=sql.query('SELECT id FROM commerce_costs WHERE source_key=?1',[sourceKey]);if(old.rowCount||sql.query('SELECT 1 FROM commerce_cost_credits WHERE source_key=?1',[sourceKey]).rowCount)throw new HttpError(409,'COST_SOURCE_EXISTS');
+    const checkout=checkoutId?sql.query('SELECT checkout_mode FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0]:null;
+    if(checkoutId&&!checkout)throw new HttpError(404,'CHECKOUT_NOT_FOUND');
+    const mode=checkout?.checkout_mode||input.checkoutMode;
+    if(!['shopify_test','live'].includes(mode)||input.checkoutMode&&input.checkoutMode!==mode)throw new HttpError(422,'COST_MODE_REQUIRED');
+    const costId=id('cst');sql.query("INSERT INTO commerce_costs(id,source_key,checkout_id,category,amount_minor,currency,evidence_ref,entered_by,checkout_mode) VALUES(?1,?2,?3,?4,?5,'USD',?6,?7,?8)",[costId,sourceKey,checkoutId,category,amount,evidenceRef,user,mode]);
     return {id:costId,status:'unverified'};
   });
 }
@@ -70,6 +96,52 @@ export function verifyCost(a:Actor,costId:string,decision:'verified'|'rejected')
     }
     sql.query('UPDATE commerce_costs SET status=?2,verified_by=?3,verified_at=CURRENT_TIMESTAMP,effective_on=?4 WHERE id=?1',[costId,decision,user,effectiveOn]);
     return {id:costId,status:decision};
+  });
+}
+export function enterCostCredit(a:Actor,input:Record<string,unknown>){
+  const user=requireFinance(a,'finance_preparer');
+  const originalCostId=text(input.originalCostId,100),sourceKey=text(input.sourceKey,150),amount=integer(input.amountMinor,1,100_000_000),evidenceRef=text(input.evidenceRef);
+  return tx(sql=>{
+    const cost=sql.query('SELECT id,amount_minor,status,checkout_mode FROM commerce_costs WHERE id=?1',[originalCostId]).rows[0];
+    if(!cost||cost.status!=='verified'||!['live','shopify_test'].includes(cost.checkout_mode))throw new HttpError(409,'ORIGINAL_COST_NOT_VERIFIED');
+    if(sql.query('SELECT 1 FROM commerce_costs WHERE source_key=?1',[sourceKey]).rowCount||sql.query('SELECT 1 FROM commerce_cost_credits WHERE source_key=?1',[sourceKey]).rowCount)throw new HttpError(409,'COST_SOURCE_EXISTS');
+    const used=sql.query("SELECT COALESCE(SUM(amount_minor),0) n FROM commerce_cost_credits WHERE original_cost_id=?1 AND status IN ('unverified','verified')",[originalCostId]).rows[0].n;
+    if(used+amount>cost.amount_minor)throw new HttpError(409,'CREDIT_EXCEEDS_ORIGINAL_COST');
+    const creditId=id('crc');
+    sql.query("INSERT INTO commerce_cost_credits(id,source_key,original_cost_id,amount_minor,currency,evidence_ref,checkout_mode,entered_by) VALUES(?1,?2,?3,?4,'USD',?5,?6,?7)",[creditId,sourceKey,originalCostId,amount,evidenceRef,cost.checkout_mode,user]);
+    sql.query('INSERT INTO audit_events(id,actor_key,action,resource_id,detail) VALUES(?1,?2,?3,?4,?5)',[id('evt'),a.key,'finance.cost_credit.enter',creditId,{originalCostId,sourceKey,amountMinor:amount,evidenceRef}]);
+    return {id:creditId,status:'unverified',checkoutMode:cost.checkout_mode};
+  });
+}
+export function verifyCostCredit(a:Actor,creditId:string,decision:'verified'|'rejected'){
+  const user=requireFinance(a,'finance_approver');
+  if(!['verified','rejected'].includes(decision))throw new HttpError(422,'INVALID_DECISION');
+  return tx(sql=>{
+    const credit=sql.query('SELECT * FROM commerce_cost_credits WHERE id=?1',[creditId]).rows[0];
+    if(!credit)throw new HttpError(404,'NOT_FOUND');
+    if(credit.status!=='unverified')throw new HttpError(409,'CREDIT_ALREADY_REVIEWED');
+    if(credit.entered_by===user)throw new HttpError(403,'SELF_APPROVAL');
+    const original=sql.query('SELECT * FROM commerce_costs WHERE id=?1',[credit.original_cost_id]).rows[0];
+    if(!original||original.status!=='verified'||original.checkout_mode!==credit.checkout_mode)throw new HttpError(409,'ORIGINAL_COST_CHANGED');
+    const approved=sql.query("SELECT COALESCE(SUM(amount_minor),0) n FROM commerce_cost_credits WHERE original_cost_id=?1 AND status='verified'",[original.id]).rows[0].n;
+    if(approved+credit.amount_minor>original.amount_minor)throw new HttpError(409,'CREDIT_EXCEEDS_ORIGINAL_COST');
+    let effectiveOn:string|null=null;
+    if(decision==='verified'){
+      const today=sql.query("SELECT date('now') today").rows[0].today;
+      const base=original.effective_on>today?original.effective_on:today;
+      let candidate=base;
+      // A later noncontiguous closed statement cannot skip an open month.
+      for(let i=0;i<120;i++){
+        const closed=sql.query("SELECT MAX(period_end) last_end FROM settlement_statements WHERE status IN ('approved','paid') AND period_start<=?1 AND period_end>=?1",[candidate]).rows[0].last_end;
+        if(!closed)break;
+        candidate=sql.query("SELECT date(?1,'+1 day') next",[closed]).rows[0].next;
+        if(i===119)throw new HttpError(409,'CREDIT_EFFECTIVE_DATE_UNRESOLVED');
+      }
+      effectiveOn=candidate;
+    }
+    sql.query('UPDATE commerce_cost_credits SET status=?2,verified_by=?3,verified_at=CURRENT_TIMESTAMP,effective_on=?4 WHERE id=?1',[creditId,decision,user,effectiveOn]);
+    sql.query('INSERT INTO audit_events(id,actor_key,action,resource_id,detail) VALUES(?1,?2,?3,?4,?5)',[id('evt'),a.key,'finance.cost_credit.verify',creditId,{decision,originalCostId:credit.original_cost_id,effectiveOn}]);
+    return {id:creditId,status:decision,effectiveOn};
   });
 }
 export function createPolicy(a:Actor,input:Record<string,unknown>){
@@ -99,35 +171,58 @@ export function settlementMath(sales:number,refunds:number,costs:number,policy:{
   if(basis==='net_product_sales_v1')Object.assign(result,{productSalesMinor:sales,productRefundsMinor:refunds,buyerShippingCollectedMinor:buyerShippingCollected});
   return result;
 }
+function webhookMode(sql:Sql,payload:any):'live'|'shopify_test'|'unknown'{
+  const attribute=Array.isArray(payload?.note_attributes)?payload.note_attributes.find((v:any)=>v?.name==='rg_commerce_checkout_id')?.value:null;
+  if(typeof attribute==='string'&&/^chk_[0-9a-f-]{36}$/i.test(attribute))return sql.query('SELECT checkout_mode FROM checkout_attempts WHERE id=?1',[attribute]).rows[0]?.checkout_mode||'unknown';
+  if(typeof attribute==='string'&&/^mcc_[0-9a-f-]{36}$/i.test(attribute))return sql.query('SELECT 1 FROM member_contribution_checkouts WHERE id=?1',[attribute]).rowCount?'shopify_test':'unknown';
+  const numeric=String(payload?.order_id??payload?.id??'');
+  if(!/^[1-9][0-9]{0,19}$/.test(numeric))return 'unknown';
+  const orderId=`gid://shopify/Order/${numeric}`;
+  const attempt=sql.query('SELECT checkout_mode FROM checkout_attempts WHERE shopify_order_id=?1',[orderId]).rows[0];
+  if(attempt)return attempt.checkout_mode;
+  return sql.query('SELECT 1 FROM member_contribution_checkouts WHERE shopify_order_id=?1',[orderId]).rowCount?'shopify_test':'unknown';
+}
 function periodSnapshot(sql:Sql,start:string,end:string,policy:any){
   if(!policy||policy.reserve_bps!==0)throw new HttpError(409,'RESERVE_LEDGER_NOT_IMPLEMENTED');
   if(sql.query('SELECT 1 FROM settlement_policies WHERE effective_from>?1 AND effective_from<=?2 LIMIT 1',[start,end]).rowCount)throw new HttpError(409,'POLICY_PERIOD_BOUNDARY');
-  const events=sql.query("SELECT id,checkout_id,kind,amount_minor,source_key FROM commerce_financial_events WHERE date(created_at)>=?1 AND date(created_at)<=?2 ORDER BY created_at,id",[start,end]).rows;
-  const costs=sql.query("SELECT id,checkout_id,category,amount_minor,status FROM commerce_costs WHERE status='verified' AND effective_on>=?1 AND effective_on<=?2 ORDER BY created_at,id",[start,end]).rows;
+  const events=sql.query("SELECT e.id,e.checkout_id,e.kind,e.amount_minor,e.source_key FROM commerce_financial_events e JOIN checkout_attempts c ON c.id=e.checkout_id AND c.checkout_mode='live' WHERE date(e.created_at)>=?1 AND date(e.created_at)<=?2 ORDER BY e.created_at,e.id",[start,end]).rows;
+  const costs=sql.query("SELECT id,checkout_id,category,amount_minor,status FROM commerce_costs WHERE status='verified' AND checkout_mode='live' AND effective_on>=?1 AND effective_on<=?2 ORDER BY created_at,id",[start,end]).rows;
+  const credits=sql.query("SELECT id,original_cost_id,amount_minor FROM commerce_cost_credits WHERE status='verified' AND checkout_mode='live' AND effective_on>=?1 AND effective_on<=?2 ORDER BY created_at,id",[start,end]).rows;
   const sale=events.filter(e=>e.kind==='sale').reduce((s,e)=>s+e.amount_minor,0);
   const refunds=events.filter(e=>e.kind==='refund').reduce((s,e)=>s+e.amount_minor,0);
-  const buyerShipping=events.filter(e=>e.kind==='buyer_shipping_collected').reduce((s,e)=>s+e.amount_minor,0);
-  const verifiedCosts=costs.filter(c=>c.status==='verified').reduce((s,c)=>s+c.amount_minor,0);
+  const buyerShippingCollected=events.filter(e=>e.kind==='buyer_shipping_collected').reduce((s,e)=>s+e.amount_minor,0);
+  const buyerShippingRefunded=events.filter(e=>e.kind==='buyer_shipping_refunded').reduce((s,e)=>s+e.amount_minor,0);
+  const buyerShipping=buyerShippingCollected+buyerShippingRefunded;
+  const verifiedCosts=costs.reduce((s,c)=>s+c.amount_minor,0)-credits.reduce((s,c)=>s+c.amount_minor,0);
   const exceptions:any[]=[];
+  if(sql.query("SELECT 1 FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id WHERE date(e.created_at)>=?1 AND date(e.created_at)<=?2 AND (c.checkout_mode IS NULL OR c.checkout_mode='unknown') LIMIT 1",[start,end]).rowCount)exceptions.push({code:'UNCLASSIFIED_CHECKOUT_EVENT'});
+  if(sql.query("SELECT 1 FROM commerce_costs WHERE checkout_mode='unknown' AND (effective_on>=?1 AND effective_on<=?2 OR effective_on IS NULL AND date(created_at)>=?1 AND date(created_at)<=?2) LIMIT 1",[start,end]).rowCount)exceptions.push({code:'UNCLASSIFIED_COST'});
   for(const refund of events.filter(e=>e.kind==='refund'&&e.checkout_id)){
     const priorSale=sql.query("SELECT id,date(created_at) sale_date FROM commerce_financial_events WHERE checkout_id=?1 AND kind='sale' AND date(created_at)<?2 ORDER BY created_at LIMIT 1",[refund.checkout_id,start]).rows[0];
     if(priorSale)exceptions.push({checkoutId:refund.checkout_id,code:'CROSS_PERIOD_REFUND_FEE_CREDIT_REVIEW'});
   }
   const checkoutIds=new Set(events.map(e=>e.checkout_id).filter(Boolean));
   for(const checkoutId of checkoutIds){
-    const checkout=sql.query('SELECT status,checkout_mode FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
+    const checkout=sql.query('SELECT status,checkout_mode,product_kind,supplier_status,shopify_cancelled_at FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
     if(checkout?.checkout_mode!=='live')exceptions.push({checkoutId,code:'NON_LIVE_CHECKOUT'});
     if(checkout?.status==='needs_review')exceptions.push({checkoutId,code:'CHECKOUT_NEEDS_REVIEW'});
+    if(checkout?.shopify_cancelled_at&&checkout.status==='paid')exceptions.push({checkoutId,code:'CANCELLED_ORDER_NEEDS_REVIEW'});
     const fee=sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id=?1 AND category='payment_fee' AND status='verified'",[checkoutId]);
     if(!fee.rowCount)exceptions.push({checkoutId,code:'PAYMENT_FEE_MISSING'});
     const pendingCost=sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id=?1 AND status='unverified'",[checkoutId]);
     if(pendingCost.rowCount)exceptions.push({checkoutId,code:'COST_UNVERIFIED'});
+    if(checkout?.product_kind==='physical'){
+      for(const category of ['production','shipping'])if(!sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id=?1 AND checkout_mode='live' AND category=?2 AND status='verified'",[checkoutId,category]).rowCount)exceptions.push({checkoutId,code:`${category.toUpperCase()}_COST_MISSING`});
+      if(['unsubmitted','failed','cancelled'].includes(checkout.supplier_status))exceptions.push({checkoutId,code:'SUPPLIER_ROUTE_NEEDS_REVIEW'});
+    }
   }
-  if(sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id IS NULL AND status='unverified' AND date(created_at)>=?1 AND date(created_at)<=?2 LIMIT 1",[start,end]).rowCount)exceptions.push({code:'STORE_COST_UNVERIFIED'});
-  if(sql.query("SELECT 1 FROM shopify_webhook_inbox WHERE status='needs_review' AND date(received_at)>=?1 AND date(received_at)<=?2 LIMIT 1",[start,end]).rowCount)exceptions.push({code:'WEBHOOK_NEEDS_REVIEW'});
+  if(sql.query("SELECT 1 FROM commerce_costs WHERE checkout_id IS NULL AND checkout_mode='live' AND status='unverified' AND date(created_at)>=?1 AND date(created_at)<=?2 LIMIT 1",[start,end]).rowCount)exceptions.push({code:'STORE_COST_UNVERIFIED'});
+  if(sql.query("SELECT 1 FROM commerce_cost_credits WHERE status='unverified' AND checkout_mode='live' AND date(created_at)>=?1 AND date(created_at)<=?2 LIMIT 1",[start,end]).rowCount)exceptions.push({code:'COST_CREDIT_UNVERIFIED'});
+  for(const webhook of sql.query("SELECT delivery_id,payload FROM shopify_webhook_inbox WHERE status='needs_review' AND date(received_at)>=?1 AND date(received_at)<=?2",[start,end]).rows){if(webhookMode(sql,webhook.payload)!=='shopify_test')exceptions.push({webhookId:webhook.delivery_id,code:'WEBHOOK_NEEDS_REVIEW'});}
   const totals=settlementMath(sale,refunds,verifiedCosts,policy,policy.fee_basis==='net_product_sales_v1'?buyerShipping:0);
+  if(policy.fee_basis==='net_product_sales_v1')Object.assign(totals,{buyerShippingRefundedMinor:buyerShippingRefunded});
   if(totals.payableMinor<0)exceptions.push({code:'NEGATIVE_SETTLEMENT_REQUIRES_FUNDING'});
-  return {periodStart:start,periodEnd:end,policyId:policy.id,eventIds:events.map(e=>e.id),costIds:costs.map(c=>c.id),totals,exceptions};
+  return {periodStart:start,periodEnd:end,policyId:policy.id,eventIds:events.map(e=>e.id),costIds:costs.map(c=>c.id),creditIds:credits.map(c=>c.id),totals,exceptions};
 }
 export function prepareStatement(a:Actor,input:Record<string,unknown>){
   const user=requireFinancePreparer(a,true);const start=date(input.periodStart),end=date(input.periodEnd);
@@ -164,6 +259,8 @@ function assertLiveStatement(sql:Sql,snapshot:any){
     const row=sql.query("SELECT COALESCE(c.checkout_mode,'unknown') checkout_mode FROM commerce_financial_events e LEFT JOIN checkout_attempts c ON c.id=e.checkout_id WHERE e.id=?1",[eventId]).rows[0];
     if(!row||row.checkout_mode!=='live')throw new HttpError(409,'NON_LIVE_CHECKOUT');
   }
+  if(snapshot.creditIds!==undefined&&!Array.isArray(snapshot.creditIds))throw new HttpError(409,'UNCLASSIFIED_COST');
+  for(const creditId of snapshot.creditIds||[])if(sql.query("SELECT 1 FROM commerce_cost_credits WHERE id=?1 AND checkout_mode='live' AND status='verified'",[creditId]).rowCount!==1)throw new HttpError(409,'UNCLASSIFIED_COST');
 }
 export function recordSettlementTransfer(a:Actor,statementId:string,paymentRef:string){
   const user=requireFinance(a,'finance_preparer');const ref=text(paymentRef);
@@ -233,8 +330,13 @@ export function financeCsv(a:Actor){
 export function financeCostsCsv(a:Actor){
   requireOdyssyFinance(a);
   const cols=['id','checkout_id','checkout_mode','category','amount_minor','currency','status','evidence_ref','entered_by','verified_by','effective_on','created_at','verified_at'];
-  const rows=db().query("SELECT x.id,x.checkout_id,COALESCE(c.checkout_mode,'unknown') checkout_mode,x.category,x.amount_minor,x.currency,x.status,x.evidence_ref,x.entered_by,x.verified_by,x.effective_on,x.created_at,x.verified_at FROM commerce_costs x LEFT JOIN checkout_attempts c ON c.id=x.checkout_id ORDER BY x.created_at,x.id").rows;
+  const rows=db().query("SELECT x.id,x.checkout_id,x.checkout_mode,x.category,x.amount_minor,x.currency,x.status,x.evidence_ref,x.entered_by,x.verified_by,x.effective_on,x.created_at,x.verified_at FROM commerce_costs x ORDER BY x.created_at,x.id").rows;
   return csv(cols,rows);
+}
+export function financeCostCreditsCsv(a:Actor){
+  requireOdyssyFinance(a);
+  const cols=['id','source_key','original_cost_id','checkout_mode','amount_minor','currency','status','evidence_ref','entered_by','verified_by','effective_on','created_at','verified_at'];
+  return csv(cols,db().query('SELECT id,source_key,original_cost_id,checkout_mode,amount_minor,currency,status,evidence_ref,entered_by,verified_by,effective_on,created_at,verified_at FROM commerce_cost_credits ORDER BY created_at,id').rows);
 }
 
 export function financeExceptionsCsv(a:Actor){

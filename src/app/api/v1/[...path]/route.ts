@@ -55,12 +55,12 @@ async function publicCatalog():Promise<{items:CatalogItem[];degraded:null|{shopi
 async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const p=(await ctx.params).path, method=req.method;
   const path=p.join('/');
-  const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims','digital/paid-checkouts','physical/test-checkouts','digital/purchase-claims/request','digital/purchase-claims/redeem'].includes(path);
+  const pricingMutation=method==='POST'&&['pricing/quotes','digital/free-claims','digital/paid-checkouts','physical/checkouts','physical/test-checkouts','digital/purchase-claims/request','digital/purchase-claims/redeem'].includes(path);
   const financeMutation=method==='POST'&&path.startsWith('finance/');
   const creatorMutation=creator.creatorEnabled()&&p[0]==='creator'&&['POST','PATCH'].includes(method);
   const collectibleMutation=['POST','DELETE'].includes(method)&&p[0]==='checkouts'&&p[2]==='collectible'&&!p[3];
   const portalLogout=method==='POST'&&path==='session/logout';
-  if(method!=='GET'&&!(collectibleMutation||creatorMutation||method==='PATCH'&&path==='manage/storefront'||(pricing.digitalPocEnabled()||dunePassEnabled())&&(pricingMutation||portalLogout||financeMutation)||creator.creatorEnabled()&&portalLogout||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/test-checkouts'].includes(path))) assertPreviewReadOnly();
+  if(method!=='GET'&&!(collectibleMutation||creatorMutation||method==='PATCH'&&path==='manage/storefront'||(pricing.digitalPocEnabled()||dunePassEnabled()||process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT==='true')&&(pricingMutation||portalLogout||financeMutation)||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/checkouts','physical/test-checkouts'].includes(path)||creator.creatorEnabled()&&portalLogout)) assertPreviewReadOnly();
   if(method==='GET'&&p[0]==='collectibles'&&p[1]&&['metadata','artwork'].includes(p[2])&&!p[3]){
     const row=collectibles.publicCollectible(p[1]);
     if(p[2]==='metadata')return Response.json(JSON.parse(row.metadata),{headers:{'Cache-Control':'public,max-age=31536000,immutable'}});
@@ -82,7 +82,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     if(catalogProvider()==='shopify'&&!await creator.catalogVisible(product.id))throw new HttpError(404,'NOT_FOUND');
     return json(withCategory(product as CatalogItem));
   }
-  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&!dunePassEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&!creator.creatorEnabled()&&path!=='manage/storefront') throw new HttpError(404,'PREVIEW_ONLY');
+  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&!dunePassEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT!=='true'&&!creator.creatorEnabled()&&path!=='manage/storefront') throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);
   if(method!=='GET') browserMutation(req);
   if(path==='manage/storefront'){
@@ -131,8 +131,12 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');assertPublicQuote(input.quoteId);
     return json(await paid.beginPhysicalTestCheckout(a,input.quoteId,input.email),201);
   }
-  if(method==='GET'&&p[0]==='physical'&&p[1]==='test-checkouts'&&p[2]){
-    const result=paid.checkoutStatus(a,p[2]);if(result.productKind!=='physical')throw new HttpError(404,'NOT_FOUND');
+  if(method==='POST'&&path==='physical/checkouts'){
+    const input=await body(req);if(typeof input.quoteId!=='string'||typeof input.email!=='string')throw new HttpError(422,'INVALID_CHECKOUT');assertPublicQuote(input.quoteId);
+    return json(await paid.beginPhysicalCheckout(a,input.quoteId,input.email),201);
+  }
+  if(method==='GET'&&p[0]==='physical'&&['checkouts','test-checkouts'].includes(p[1])&&p[2]){
+    const result=paid.checkoutStatus(a,p[2]);if(result.productKind!=='physical'||p[1]==='test-checkouts'&&result.checkoutMode!=='shopify_test')throw new HttpError(404,'NOT_FOUND');
     try{await paid.reconcileCheckout(p[2]);}catch(e){if(e instanceof HttpError)return json({...paid.checkoutStatus(a,p[2]),status:'needs_review',reconciliationError:e.code});throw e}
     return json(paid.checkoutStatus(a,p[2]));
   }
@@ -165,6 +169,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
       'finance/collectible-gas.csv':()=>finance.financeCollectibleGasCsv(a),
       'finance/events.csv':()=>finance.financeCsv(a),
       'finance/costs.csv':()=>finance.financeCostsCsv(a),
+      'finance/cost-credits.csv':()=>finance.financeCostCreditsCsv(a),
       'finance/exceptions.csv':()=>finance.financeExceptionsCsv(a),
       'finance/policies.csv':()=>finance.financePoliciesCsv(a),
       'finance/statements.csv':()=>finance.financeStatementsCsv(a),
@@ -173,8 +178,15 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     if(generate)return new Response(generate(),{headers:{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="commerce-${path.slice('finance/'.length)}"`,'Cache-Control':'no-store'}});
   }
   if(method==='POST'&&path==='finance/costs'){const input=await body(req);return financeWrite(req,a,'finance.cost',input,()=>finance.enterCost(a,input),201);}
+  if(method==='POST'&&path==='finance/cost-credits'){const input=await body(req);return financeWrite(req,a,'finance.cost_credit',input,()=>finance.enterCostCredit(a,input),201);}
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='cost-credits'&&p[2]&&p[3]==='verify'){
+    const input=await body(req);return financeWrite(req,a,'finance.cost_credit.verify',{id:p[2],input},()=>finance.verifyCostCredit(a,p[2],input.decision));
+  }
   if(method==='POST'&&p[0]==='finance'&&p[1]==='checkouts'&&p[2]&&p[3]==='reconcile'){
     finance.requireFinancePreparer(a);return json(await paid.reconcileCheckout(p[2]));
+  }
+  if(method==='POST'&&p[0]==='finance'&&p[1]==='physical-orders'&&p[2]&&p[3]==='events'){
+    const input=await body(req);return financeWrite(req,a,'finance.physical_order.event',{id:p[2],input},()=>finance.recordPhysicalOperation(a,p[2],input),201);
   }
   if(method==='POST'&&p[0]==='finance'&&p[1]==='checkouts'&&p[2]&&p[3]==='recover'){
     finance.requireFinancePreparer(a);if(!key(req)||key(req)!.length<8||key(req)!.length>128)throw new HttpError(400,'IDEMPOTENCY_KEY_REQUIRED');const input=await body(req);

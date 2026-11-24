@@ -4,6 +4,17 @@ import Database from 'better-sqlite3';
 import { settlementMath } from '../src/lib/finance';
 
 describe('physical migration',()=>{
+  it('quarantines legacy cost evidence and preserves independent test and live rows',()=>{
+    const sql=new Database(':memory:');sql.pragma('foreign_keys = ON');
+    for(let n=1;n<=12;n++)sql.exec(readFileSync(new URL(`../sql/${String(n).padStart(3,'0')}_${({1:'sqlite',2:'pricing',3:'checkout_ledger',4:'physical_test_checkout',5:'settlement_fee_basis',6:'creator_workflow',7:'physical_discount',8:'collectibles',9:'collectible_immutability',10:'storefront_features',11:'dune_access',12:'member_contributions'} as Record<number,string>)[n]}.sql`,import.meta.url),'utf8'));
+    sql.prepare("INSERT INTO verified_variant_costs(variant_id,currency,production_minor,handling_minor,payment_fee_bps,payment_fee_fixed_minor,buyer_shipping_verified,source,verified_at,expires_at) VALUES('v1','USD',1000,0,290,30,1,'legacy',CURRENT_TIMESTAMP,datetime('now','+1 day'))").run();
+    sql.exec(readFileSync(new URL('../sql/013_live_physical_checkout.sql',import.meta.url),'utf8'));
+    expect(sql.prepare("SELECT checkout_mode FROM verified_variant_costs WHERE variant_id='v1'").get()).toEqual({checkout_mode:'legacy'});
+    sql.prepare("INSERT INTO verified_variant_costs(variant_id,checkout_mode,currency,production_minor,handling_minor,payment_fee_bps,payment_fee_fixed_minor,buyer_shipping_verified,source,verified_at,expires_at) VALUES('v1','live','USD',1200,0,290,30,1,'live',CURRENT_TIMESTAMP,datetime('now','+1 day'))").run();
+    sql.prepare("INSERT INTO verified_variant_costs(variant_id,checkout_mode,currency,production_minor,handling_minor,payment_fee_bps,payment_fee_fixed_minor,buyer_shipping_verified,source,verified_at,expires_at) VALUES('v1','shopify_test','USD',900,0,290,30,1,'test',CURRENT_TIMESTAMP,datetime('now','+1 day'))").run();
+    expect(sql.prepare("SELECT checkout_mode FROM verified_variant_costs WHERE variant_id='v1' ORDER BY checkout_mode").all()).toEqual([{checkout_mode:'legacy'},{checkout_mode:'live'},{checkout_mode:'shopify_test'}]);
+    expect(sql.pragma('integrity_check')).toEqual([{integrity_check:'ok'}]);expect(sql.pragma('foreign_key_check')).toEqual([]);sql.close();
+  });
   it('preserves populated PDF checkout foreign keys and grants',()=>{
     const sql=new Database(':memory:');
     sql.pragma('foreign_keys = ON');

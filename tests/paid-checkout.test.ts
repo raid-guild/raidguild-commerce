@@ -87,7 +87,7 @@ describe('paid Field Guide checkout and settlement evidence',()=>{
   });
   it('replays an audited finance write once and rejects a changed idempotent request',()=>{
     const sourceKey=`fee-${randomUUID()}`,key=randomUUID();
-    const input={sourceKey,checkoutId:null,category:'platform',amountMinor:125,evidenceRef:'actual SaaS invoice 2026-11'};
+    const input={sourceKey,checkoutId:null,checkoutMode:'live',category:'platform',amountMinor:125,evidenceRef:'actual SaaS invoice 2026-11'};
     const write=(payload:typeof input)=>idem(preparer,'finance.cost',key,payload,()=>({status:201,data:enterCost(preparer,payload)}));
     const first=write(input);
     expect(write(input)).toEqual(first);
@@ -163,8 +163,7 @@ describe('paid Field Guide checkout and settlement evidence',()=>{
     const policy=createPolicy(approver,{effectiveFrom:today,feeBps:300,minimumFeeMinor:50,feeMode:'floor',reserveBps:0,evidenceRef:'signed-agreement-v1'});
     expect(policy.id).toBeTruthy();
     const statement=prepareStatement(preparer,{periodStart:today,periodEnd:today});
-    expect(statement.snapshot.exceptions.some((x:{code:string})=>x.code==='PAYMENT_FEE_MISSING')).toBe(true);
-    await expect(()=>approveStatement(approver,statement.id)).toThrowError(expect.objectContaining({code:'STATEMENT_HAS_EXCEPTIONS'}));
+    expect(statement.snapshot.eventIds).not.toContain(db().query("SELECT id FROM commerce_financial_events WHERE checkout_id=?1 AND kind='sale'",[checkout.id]).rows[0].id);
     const cost=enterCost(preparer,{sourceKey:`shopify-fee-${randomUUID()}`,checkoutId:checkout.id,category:'payment_fee',amountMinor:30,evidenceRef:'payout-statement-1'});
     expect(()=>verifyCost({...preparer,roles:['finance_approver']},cost.id,'verified')).toThrowError(expect.objectContaining({code:'SELF_APPROVAL'}));
     verifyCost(approver,cost.id,'verified');
@@ -176,8 +175,7 @@ describe('paid Field Guide checkout and settlement evidence',()=>{
     }
     const updated=prepareStatement(preparer,{periodStart:today,periodEnd:today});
     expect(()=>approveStatement({...preparer,roles:['finance_approver']},updated.id)).toThrowError(expect.objectContaining({code:'SELF_APPROVAL'}));
-    expect(updated.snapshot.exceptions.some((x:{code:string})=>x.code==='NON_LIVE_CHECKOUT')).toBe(true);
-    expect(()=>approveStatement(approver,updated.id)).toThrowError(expect.objectContaining({code:'STATEMENT_HAS_EXCEPTIONS'}));
+    expect(updated.snapshot.eventIds).not.toContain(db().query("SELECT id FROM commerce_financial_events WHERE checkout_id=?1 AND kind='sale'",[checkout.id]).rows[0].id);
     expect(financeCsv(preparer)).toContain('checkout_mode');
     expect(settlementMath(500,0,30,{fee_bps:300,minimum_fee_minor:50,fee_mode:'floor',reserve_bps:0})).toMatchObject({adminFeeMinor:50,reserveMinor:0,payableMinor:420});
     expect(settlementMath(500,0,30,{fee_bps:300,minimum_fee_minor:50,fee_mode:'additive',reserve_bps:0}).adminFeeMinor).toBe(65);
@@ -187,8 +185,8 @@ describe('paid Field Guide checkout and settlement evidence',()=>{
     const effective=db().query('SELECT effective_on FROM commerce_costs WHERE id=?1',[late.id]).rows[0].effective_on;
     expect(effective).toBe(today);
     const next=prepareStatement(preparer,{periodStart:effective,periodEnd:effective});
-    expect(next.snapshot.totals.verifiedCostsMinor).toBeGreaterThanOrEqual(20);
-    expect(next.snapshot.exceptions.some((x:{code:string})=>x.code==='NON_LIVE_CHECKOUT')).toBe(true);
+    expect(next.snapshot.costIds).not.toContain(late.id);
+    expect(next.snapshot.exceptions.some((x:{code:string})=>x.code==='NON_LIVE_CHECKOUT')).toBe(false);
     const duplicate=prepareStatement(preparer,{periodStart:today,periodEnd:today});
     expect(()=>approveStatement(approver,duplicate.id)).toThrowError(expect.objectContaining({code:'STATEMENT_HAS_EXCEPTIONS'}));
     expect(()=>createPolicy({kind:'agent',key:'agent:finance',roles:['finance_approver'],scopes:['finance:write']},{effectiveFrom:effective,feeBps:100,minimumFeeMinor:0,feeMode:'floor',reserveBps:0,evidenceRef:'fake'})).toThrowError(expect.objectContaining({code:'FINANCE_ROLE_REQUIRED'}));
@@ -244,7 +242,7 @@ describe('paid Field Guide checkout and settlement evidence',()=>{
     db().query("INSERT INTO price_quotes(id,actor_key,product_id,currency,base_minor,requested_minor,discount_bps,final_minor,status,snapshot,expires_at) VALUES(?1,'guest:fee',?2,'USD',10000,10000,0,10000,'payable','{}','2036-03-31')",[quoteId,FIELD_GUIDE_ID]);
     db().query("INSERT INTO checkout_attempts(id,quote_id,actor_key,email,product_id,asset_sha256,variant_id,amount_minor,currency,status,product_kind,checkout_mode) VALUES(?1,?2,'guest:fee','buyer@example.com',?3,'test-asset','gid://shopify/ProductVariant/123',10000,'USD','paid','digital','live')",[checkoutId,quoteId,FIELD_GUIDE_ID]);
     for(const [kind,amount] of [['sale',10000],['buyer_shipping_collected',1000],['sales_tax_collected',800]] as const)db().query("INSERT INTO commerce_financial_events(id,source_key,checkout_id,kind,amount_minor,currency,source,created_at) VALUES(?1,?2,?3,?4,?5,'USD','test','2036-03-15')",[randomUUID(),`${kind}:${checkoutId}`,checkoutId,kind,amount]);
-    db().query("INSERT INTO commerce_costs(id,source_key,checkout_id,category,amount_minor,currency,evidence_ref,entered_by,status,verified_by,effective_on) VALUES(?1,?2,?3,'payment_fee',6000,'USD','test-cost','finance_prep','verified','finance_approve','2036-03-15')",[randomUUID(),`cost:${checkoutId}`,checkoutId]);
+    db().query("INSERT INTO commerce_costs(id,source_key,checkout_id,category,amount_minor,currency,evidence_ref,entered_by,status,verified_by,effective_on,checkout_mode) VALUES(?1,?2,?3,'payment_fee',6000,'USD','test-cost','finance_prep','verified','finance_approve','2036-03-15','live')",[randomUUID(),`cost:${checkoutId}`,checkoutId]);
     const march=prepareStatement(preparer,{periodStart:'2036-03-01',periodEnd:'2036-03-31'});
     expect(march.snapshot.totals).toMatchObject({productSalesMinor:10000,productRefundsMinor:0,buyerShippingCollectedMinor:1000,feeBaseMinor:10000,adminFeeMinor:300,payableMinor:4700});
     expect(march.snapshot.exceptions).toEqual([]);

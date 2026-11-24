@@ -28,9 +28,11 @@ export function assertPreviewReadOnly(): void {
   if (appMode() === 'preview') throw new HttpError(403, 'PREVIEW_READ_ONLY');
 }
 
+export type PhysicalCheckoutMode='shopify_test'|'live';
+export function physicalCheckoutMode():PhysicalCheckoutMode|null {const mode=process.env.COMMERCE_CHECKOUT_MODE;return mode==='shopify_test'||mode==='live'?mode:null;}
 export function publicConfig() {
   const reasons=paidCheckoutReadiness();
-  return { dunePassEnabled:dunePassEnabled(),duneFreeReady:duneFreeReady(),dunePaidReady:dunePaidReadiness().length===0,storefront:resolvedStorefront(),discounts:identityProvider()==='portal'?discountPolicy():{authenticatedBps:0,memberBps:0}, nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: identityProvider()==='portal' && appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||dunePassEnabled()||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
+  return { dunePassEnabled:dunePassEnabled(),duneFreeReady:duneFreeReady(),dunePaidReady:dunePaidReadiness().length===0,storefront:resolvedStorefront(),discounts:identityProvider()==='portal'?discountPolicy():{authenticatedBps:0,memberBps:0}, nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalCheckoutMode:physicalCheckoutMode(), physicalCheckoutReadiness:physicalCheckoutReadiness(), physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: identityProvider()==='portal' && appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||dunePassEnabled()||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
 }
 
 export function paidCheckoutReadiness():string[]{
@@ -85,5 +87,24 @@ export function physicalTestCheckoutReadiness(productId?:string):string[]{
   if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
   if(productId&&!physicalProducts[productId])reasons.push('PHYSICAL_PRODUCT_NOT_ALLOWED');
   if(productId&&!physicalTestEvidence(productId))reasons.push('PROVIDER_HOLD_UNVERIFIED');
+  return reasons;
+}
+export function physicalLiveEvidence(productId:string):{provider:string;shippingReference:string}|null{
+  let rows:unknown;try{rows=JSON.parse(process.env.PHYSICAL_LIVE_PRODUCT_EVIDENCE||'{}')}catch{return null}
+  if(!rows||typeof rows!=='object'||Array.isArray(rows))return null;
+  const value=(rows as Record<string,unknown>)[productId] as Record<string,unknown>|undefined;
+  if(!value||typeof value.provider!=='string'||!value.provider.trim()||typeof value.shippingReference!=='string'||!value.shippingReference.trim())return null;
+  return {provider:value.provider.trim(),shippingReference:value.shippingReference.trim()};
+}
+export function physicalCheckoutEvidence(productId:string,mode:PhysicalCheckoutMode){return mode==='shopify_test'?physicalTestEvidence(productId):physicalLiveEvidence(productId)}
+export function physicalCheckoutReadiness(productId?:string,mode=physicalCheckoutMode()):string[]{
+  if(mode==='shopify_test')return physicalTestCheckoutReadiness(productId);
+  const reasons:string[]=[];
+  if(mode!=='live')reasons.push('PHYSICAL_CHECKOUT_MODE_REQUIRED');
+  if(appMode()!=='preview'||process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT!=='true')reasons.push('PHYSICAL_LIVE_CHECKOUT_FLAG_OFF');
+  if(catalogProvider()!=='shopify'||!process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN)reasons.push('SHOPIFY_CATALOG_NOT_CONFIGURED');
+  if(!adminConfigured())reasons.push('SHOPIFY_ADMIN_NOT_CONFIGURED');
+  if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
+  if(productId&&!physicalLiveEvidence(productId))reasons.push('LIVE_SHIPPING_ROUTE_UNVERIFIED');
   return reasons;
 }
