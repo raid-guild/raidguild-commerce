@@ -129,10 +129,14 @@ export function migrate(): void {
       database.exec(readFileSync(fileURLToPath(new URL('../../sql/013_live_physical_checkout.sql', import.meta.url)), 'utf8'));
       database.prepare('INSERT INTO schema_migrations(version) VALUES(13)').run();
     }
+    if (!database.prepare('SELECT 1 FROM schema_migrations WHERE version = 14').get()) {
+      database.exec(readFileSync(fileURLToPath(new URL('../../sql/014_live_member_contributions.sql', import.meta.url)), 'utf8'));
+      database.prepare('INSERT INTO schema_migrations(version) VALUES(14)').run();
+    }
 
   }).immediate();
 }
 
 export function healthySchema(): boolean {
-  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 13').get());
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 14').get());
 }

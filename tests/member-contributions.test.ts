@@ -1,7 +1,7 @@
 import {createHmac,randomUUID} from 'node:crypto';
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {db} from '../src/lib/db';
-import {authorizedContributionService,beginContributionCheckout,contributionMode,deliverOneContributionEvent,reconcileContributionCheckout,validateContributionAuthorization} from '../src/lib/member-contributions';
+import {authorizedContributionService,beginContributionCheckout,contributionMode,deliverOneContributionEvent,reconcileContributionCheckout,reconcileOnePendingContribution,validateContributionAuthorization} from '../src/lib/member-contributions';
 import {acceptWebhook,processWebhookInbox} from '../src/lib/paid-checkout';
 
 const amount=(n:number)=>({amount:(n/100).toFixed(2),currencyCode:'USD'});
@@ -15,18 +15,20 @@ function ready(){
   vi.stubEnv('SHOPIFY_WEBHOOK_SECRET','test-webhook-secret');
 }
 function auth(){const now=Date.now();return {schemaVersion:1,authorizationId:randomUUID(),environment:'shopify_test',portalIssuer:'https://portal.raidguild.org',portalUserId:'member-1',planKey:'member_share_20',periodKey:'2026-11',currency:'USD',amountMinor:2000,receiptEmail:'member@example.com',authorizedAt:new Date(now).toISOString(),authorizationExpiresAt:new Date(now+600_000).toISOString()};}
-function shop(){
-  let financial='PENDING',refund=0,checkoutId='';
+function liveReady(){ready();vi.stubEnv('COMMERCE_CHECKOUT_MODE','live');vi.stubEnv('MEMBER_CONTRIBUTION_MODE','shopify_live');vi.stubEnv('MEMBER_CONTRIBUTION_LIVE_ENABLED','true');vi.stubEnv('MEMBER_CONTRIBUTION_LIVE_POLICY_VERSION','pilot-v1')}
+function liveAuth(){return {...auth(),environment:'shopify_live',policyVersion:'pilot-v1'}}
+function shop(testOrder=true,manual=false){
+  let financial='PENDING',refund=0,checkoutId='',draftCreates=0;
   vi.stubGlobal('fetch',vi.fn(async (url:string,options:{body?:string})=>{
     if(url.startsWith('https://participation.example/'))return {ok:true,status:200};
     const query=JSON.parse(options.body||'{}').query as string;
     if(query.includes('query CommerceVariant'))return {ok:true,json:async()=>({data:{node:{id:'gid://shopify/ProductVariant/202',price:'20.00',inventoryItem:{requiresShipping:false},product:{id:'gid://shopify/Product/101',status:'ACTIVE'}}}})};
-    if(query.includes('mutation CommerceDraft')){checkoutId=JSON.parse(options.body||'{}').variables.input.customAttributes[0].value;return {ok:true,json:async()=>({data:{draftOrderCreate:{draftOrder:{id:'gid://shopify/DraftOrder/303',invoiceUrl:'https://example.myshopify.com/invoices/test'},userErrors:[]}}})};}
+    if(query.includes('mutation CommerceDraft')){draftCreates++;checkoutId=JSON.parse(options.body||'{}').variables.input.customAttributes[0].value;return {ok:true,json:async()=>({data:{draftOrderCreate:{draftOrder:{id:'gid://shopify/DraftOrder/303',invoiceUrl:'https://example.myshopify.com/invoices/test'},userErrors:[]}}})};}
     if(query.includes('query CommerceDraftRecovery'))return {ok:true,json:async()=>({data:{draftOrder:{id:'gid://shopify/DraftOrder/303',status:financial==='PENDING'?'OPEN':'COMPLETED',email:'member@example.com',invoiceUrl:'https://example.myshopify.com/invoices/test',order:financial==='PENDING'?null:{id:'gid://shopify/Order/404'},customAttributes:[{key:'rg_commerce_checkout_id',value:checkoutId}],acceptAutomaticDiscounts:false,allowDiscountCodesInCheckout:false,lineItems:{nodes:[{quantity:1,requiresShipping:false,variant:{id:'gid://shopify/ProductVariant/202'},priceOverride:{amount:'20.00',currencyCode:'USD'},originalTotalSet:{shopMoney:amount(2000)},discountedTotalSet:{shopMoney:amount(2000)},totalDiscountSet:{shopMoney:amount(0)},appliedDiscount:null}]}}}})};
-    if(query.includes('query CommerceDraftStatus'))return {ok:true,json:async()=>({data:{draftOrder:{id:'gid://shopify/DraftOrder/303',status:financial==='PENDING'?'OPEN':'COMPLETED',order:financial==='PENDING'?null:{id:'gid://shopify/Order/404',test:true,displayFinancialStatus:financial,email:'member@example.com',subtotalPriceSet:{shopMoney:amount(2000)},totalReceivedSet:{shopMoney:amount(2000)},totalRefundedSet:{shopMoney:amount(refund)},totalTaxSet:{shopMoney:amount(0)},currentTotalTaxSet:{shopMoney:amount(0)},totalShippingPriceSet:{shopMoney:amount(0)},totalDiscountsSet:{shopMoney:amount(0)},totalPriceSet:{shopMoney:amount(2000)},lineItems:{nodes:[{quantity:1,requiresShipping:false,variant:{id:'gid://shopify/ProductVariant/202'},originalTotalSet:{shopMoney:amount(2000)},discountedTotalSet:{shopMoney:amount(2000)},totalDiscountSet:{shopMoney:amount(0)}}]},transactionsCount:{count:1},transactions:[{id:'gid://shopify/OrderTransaction/505',kind:'SALE',status:'SUCCESS',gateway:'bogus',amountSet:{shopMoney:amount(2000)}}]}}}})};
+    if(query.includes('query CommerceDraftStatus'))return {ok:true,json:async()=>({data:{draftOrder:{id:'gid://shopify/DraftOrder/303',status:financial==='PENDING'?'OPEN':'COMPLETED',order:financial==='PENDING'?null:{id:'gid://shopify/Order/404',test:testOrder,displayFinancialStatus:financial,email:'member@example.com',subtotalPriceSet:{shopMoney:amount(2000)},totalReceivedSet:{shopMoney:amount(2000)},totalRefundedSet:{shopMoney:amount(refund)},totalTaxSet:{shopMoney:amount(0)},currentTotalTaxSet:{shopMoney:amount(0)},totalShippingPriceSet:{shopMoney:amount(0)},totalDiscountsSet:{shopMoney:amount(0)},totalPriceSet:{shopMoney:amount(2000)},lineItems:{nodes:[{id:'gid://shopify/LineItem/606',quantity:1,requiresShipping:false,variant:{id:'gid://shopify/ProductVariant/202'},originalTotalSet:{shopMoney:amount(2000)},discountedTotalSet:{shopMoney:amount(2000)},totalDiscountSet:{shopMoney:amount(0)}}]},transactionsCount:{count:1},transactions:[{id:'gid://shopify/OrderTransaction/505',kind:'SALE',status:'SUCCESS',gateway:'bogus',manualPaymentGateway:manual,test:testOrder,processedAt:'2026-11-15T12:00:00Z',createdAt:'2026-11-15T12:00:00Z',amountSet:{shopMoney:amount(2000)}}]}}}})};
     throw Error('unexpected Shopify query');
   }));
-  return {paid(){financial='PAID'},refund(n:number){refund=n;financial='PARTIALLY_REFUNDED'}};
+  return {paid(){financial='PAID'},refund(n:number){refund=n;financial='PARTIALLY_REFUNDED'},draftCreates(){return draftCreates}};
 }
 afterEach(()=>{
   db().query('DELETE FROM member_contribution_outbox');
@@ -56,6 +58,48 @@ describe('member contribution Shopify TEST isolation',()=>{
     expect(db().query('SELECT * FROM member_contribution_events WHERE checkout_id=?1',[first.commerceCheckoutId]).rowCount).toBe(2);
     expect(db().query('SELECT * FROM paid_digital_grants WHERE checkout_id=?1',[first.commerceCheckoutId]).rowCount).toBe(0);
     expect(db().query('SELECT * FROM checkout_attempts WHERE id=?1',[first.commerceCheckoutId]).rowCount).toBe(0);
+  });
+  it('allows live creation only under its independent gate and reconciles after disabling new creation',async()=>{
+    ready();shop(false);
+    vi.stubEnv('COMMERCE_CHECKOUT_MODE','live');
+    vi.stubEnv('MEMBER_CONTRIBUTION_MODE','shopify_live');
+    vi.stubEnv('MEMBER_CONTRIBUTION_LIVE_POLICY_VERSION','pilot-v1');
+    const live={...auth(),environment:'shopify_live',policyVersion:'pilot-v1'};
+    await expect(beginContributionCheckout(live)).rejects.toMatchObject({code:'MEMBER_CONTRIBUTION_LIVE_DISABLED'});
+    vi.stubEnv('MEMBER_CONTRIBUTION_LIVE_ENABLED','true');
+    const checkout=await beginContributionCheckout(live);
+    expect(checkout.environment).toBe('shopify_live');
+    expect(db().query('SELECT environment,policy_version FROM member_contribution_checkouts WHERE id=?1',[checkout.commerceCheckoutId]).rows[0]).toMatchObject({environment:'shopify_live',policy_version:'pilot-v1'});
+    vi.stubEnv('MEMBER_CONTRIBUTION_MODE','disabled');
+    await expect(beginContributionCheckout(auth())).rejects.toMatchObject({code:'MEMBER_CONTRIBUTION_DISABLED'});
+    expect((await reconcileContributionCheckout(checkout.commerceCheckoutId)).status).toBe('pending');
+  });
+  it('verifies live card capture after creation is disabled and rejects manual-payment evidence',async()=>{
+    liveReady();const remote=shop(false),checkout=await beginContributionCheckout(liveAuth());
+    vi.stubEnv('MEMBER_CONTRIBUTION_MODE','disabled');remote.paid();
+    expect((await reconcileContributionCheckout(checkout.commerceCheckoutId)).status).toBe('captured');
+    expect((await db().query('SELECT payload FROM member_contribution_events WHERE checkout_id=?1',[checkout.commerceCheckoutId]).rows[0].payload).environment).toBe('shopify_live');
+    expect(await deliverOneContributionEvent()).toBe(true);
+  });
+  it('holds a purported live manual-payment capture for review',async()=>{
+    liveReady();const remote=shop(false,true),checkout=await beginContributionCheckout(liveAuth());remote.paid();
+    await expect(reconcileContributionCheckout(checkout.commerceCheckoutId)).rejects.toMatchObject({code:'CONTRIBUTION_LIVE_CAPTURE_UNVERIFIED'});
+    expect(db().query('SELECT status FROM member_contribution_checkouts WHERE id=?1',[checkout.commerceCheckoutId]).rows[0].status).toBe('needs_review');
+    expect(db().query('SELECT * FROM member_contribution_events WHERE checkout_id=?1',[checkout.commerceCheckoutId]).rowCount).toBe(0);
+  });
+  it('creates only one draft when two callers pass variant validation concurrently',async()=>{
+    ready();const remote=shop(),input=auth();
+    const results=await Promise.all([beginContributionCheckout(input),beginContributionCheckout(input)]);
+    expect(results[0].commerceCheckoutId).toBe(results[1].commerceCheckoutId);
+    expect(remote.draftCreates()).toBe(1);
+  });
+  it('moves an abandoned draft preparation into a durable review hold',async()=>{
+    ready();const remote=shop(),input=auth(),checkout=await beginContributionCheckout(input);
+    db().query("UPDATE member_contribution_checkouts SET status='creating',shopify_draft_id=NULL,invoice_url=NULL,created_at=datetime(CURRENT_TIMESTAMP,'-16 minutes') WHERE id=?1",[checkout.commerceCheckoutId]);
+    expect(await reconcileOnePendingContribution()).toBe(true);
+    expect(db().query('SELECT status,error_code FROM member_contribution_checkouts WHERE id=?1',[checkout.commerceCheckoutId]).rows[0]).toMatchObject({status:'needs_review',error_code:'DRAFT_PREPARATION_STALE'});
+    expect((await beginContributionCheckout(input)).status).toBe('needs_review');
+    expect(remote.draftCreates()).toBe(1);
   });
   it('routes an HMAC-verified contribution webhook without Field Guide fulfillment',async()=>{
     ready();const remote=shop(),checkout=await beginContributionCheckout(auth());remote.paid();
@@ -100,5 +144,13 @@ describe('member contribution Shopify TEST isolation',()=>{
     expect(await deliverOneContributionEvent()).toBe(true);
     expect(db().query('SELECT status,attempts FROM member_contribution_outbox').rows[0]).toMatchObject({status:'delivered',attempts:2});
     expect(db().query('SELECT * FROM member_contribution_events WHERE checkout_id=?1',[checkout.commerceCheckoutId]).rowCount).toBe(1);
+  });
+  it('keeps a repeatedly unavailable billing event pending past eight attempts',async()=>{
+    ready();const remote=shop(),checkout=await beginContributionCheckout(auth());remote.paid();
+    await reconcileContributionCheckout(checkout.commerceCheckoutId);
+    db().query('UPDATE member_contribution_outbox SET attempts=7');
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false,status:503}));
+    expect(await deliverOneContributionEvent()).toBe(true);
+    expect(db().query('SELECT status,attempts,last_error FROM member_contribution_outbox').rows[0]).toMatchObject({status:'pending',attempts:8,last_error:'HTTP_503'});
   });
 });
