@@ -116,6 +116,15 @@ export async function reconcileContributionCheckout(checkoutId:string){
   if(!['PAID','PARTIALLY_REFUNDED','REFUNDED'].includes(order.displayFinancialStatus||''))return {id:row.id,status:row.status};
   if(captured!==total||received!==total||!captures.length)return invalid('CONTRIBUTION_CAPTURE_NOT_VERIFIED');
   if(row.environment==='shopify_live'&&captures.some(t=>t.manualPaymentGateway!==false||t.test!==false||!t.gateway||!Number.isFinite(Date.parse(t.processedAt||t.createdAt||''))))return invalid('CONTRIBUTION_LIVE_CAPTURE_UNVERIFIED');
+  // This evidence only classifies the finance export. Checkout acceptance and
+  // Portal delivery continue to follow the existing capture verification.
+  const cardCaptureVerified=row.environment==='shopify_live'&&captures.every(t=>{
+    if(t.paymentDetails?.__typename)return t.paymentDetails.__typename==='CardPaymentDetails';
+    const parent=t.kind==='CAPTURE'?t.parentTransaction:null;
+    return parent?.kind==='AUTHORIZATION'&&parent.status==='SUCCESS'&&parent.manualPaymentGateway===false&&parent.test===false&&parent.gateway===t.gateway&&parent.paymentDetails?.__typename==='CardPaymentDetails';
+  });
+  const captureTime=Math.max(...captures.map(t=>Date.parse(t.processedAt||t.createdAt||'')));
+  const capturedAt=Number.isFinite(captureTime)?new Date(captureTime).toISOString():null;
   const refundedTax=tax!-currentTax!,refundedSubtotal=refunded!-refundedTax;
   if(refundedSubtotal<0||refundedSubtotal>row.amount_minor)return invalid('CONTRIBUTION_REFUND_ALLOCATION_UNKNOWN');
   if(row.environment==='shopify_live'&&refunded! > 0){
@@ -152,7 +161,7 @@ export async function reconcileContributionCheckout(checkoutId:string){
     if(latest.shopify_order_id&&latest.shopify_order_id!==order.id)throw new HttpError(409,'CONTRIBUTION_ORDER_CONFLICT');
     if(refundedSubtotal<latest.refunded_subtotal_minor||refundedTax<latest.refunded_tax_minor)throw new HttpError(409,'CONTRIBUTION_REFUND_REGRESSION');
     const nextStatus=latest.status==='refunded'?'refunded':refunded>0?'refunded':'captured';
-    sql.query("UPDATE member_contribution_checkouts SET shopify_order_id=?2,status=?3,refunded_subtotal_minor=?4,refunded_tax_minor=?5,tax_minor=?6,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[row.id,order.id,nextStatus,refundedSubtotal,refundedTax,tax]);
+    sql.query("UPDATE member_contribution_checkouts SET shopify_order_id=?2,status=?3,refunded_subtotal_minor=?4,refunded_tax_minor=?5,tax_minor=?6,card_capture_verified=?7,captured_at=?8,capture_verified_at=CASE WHEN ?7=1 THEN COALESCE(capture_verified_at,?9) ELSE NULL END,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[row.id,order.id,nextStatus,refundedSubtotal,refundedTax,tax,cardCaptureVerified?1:0,capturedAt,new Date().toISOString()]);
     if(nextStatus!=='refunded'||kind==='refund_verified')event(sql,latest,kind,order.id,refundedSubtotal,refundedTax,tax!,sourceKey,occurredAt);
     return nextStatus;
   });

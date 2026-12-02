@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { db } from '../src/lib/db';
-import { financeCostCreditsCsv, financeCostsCsv, financeCsv, financeExceptionsCsv, financePoliciesCsv, financeStatementsCsv } from '../src/lib/finance';
+import { financeCostCreditsCsv, financeCostsCsv, financeCsv, financeExceptionsCsv, financeMemberContributionsCsv, financePoliciesCsv, financeStatementsCsv } from '../src/lib/finance';
 import { createSession, hash } from '../src/lib/security';
 import { GET as apiGet } from '../src/app/api/v1/[...path]/route';
 import type { Actor } from '../src/lib/security';
@@ -28,13 +28,32 @@ function statement(id:string,status:string,values:Record<string,number>=totals){
 describe('finance CSV exports',()=>{
   it('returns fixed headers when records are empty and applies the role matrix',()=>{
     expect(financeCostsCsv(preparer).startsWith('id,checkout_id,checkout_mode,category,amount_minor,currency,status,evidence_ref,entered_by,verified_by,effective_on,created_at,verified_at\r\n')).toBe(true);
+    expect(financeMemberContributionsCsv(preparer).startsWith('commerce_checkout_id,shopify_order_id,checkout_period,captured_at,capture_verified_at,payment_method,currency,contribution_minor,tax_minor,captured_total_minor,refunded_contribution_minor,refunded_tax_minor,refunded_total_minor,net_collected_minor,payment_status,settlement_status,settled_at,settlement_reference\r\n')).toBe(true);
     expect(financeCostCreditsCsv(preparer).startsWith('id,source_key,original_cost_id,checkout_mode,amount_minor,currency,status,evidence_ref,entered_by,verified_by,effective_on,created_at,verified_at\r\n')).toBe(true);
     expect(financeExceptionsCsv(approver).startsWith('code,checkout_id,webhook_id\r\n')).toBe(true);
     expect(financePoliciesCsv(preparer).startsWith('id,effective_from,fee_bps,minimum_fee_minor,currency,fee_mode,fee_basis,reserve_bps,approved_by,evidence_ref,created_at\r\n')).toBe(true);
     expect(financeStatementsCsv(guild).startsWith('id,period_start,period_end,version,status,net_sales_minor,product_sales_minor,product_refunds_minor,buyer_shipping_collected_minor,fee_base_minor,verified_costs_minor,admin_fee_minor,reserve_minor,payable_minor,currency,payment_ref\r\n')).toBe(true);
     expect(financeStatementsCsv(preparer)).toContain('payment_ref,policy_id,prepared_by,approved_by,approved_at,paid_at,created_at\r\n');
-    for(const actor of [guild,guildApprover])for(const exportCsv of [financeCostsCsv,financeCostCreditsCsv,financeExceptionsCsv,financePoliciesCsv])expect(()=>exportCsv(actor)).toThrowError(expect.objectContaining({code:'FINANCE_ROLE_REQUIRED'}));
-    for(const actor of [{kind:'guest',key:'guest',roles:[],scopes:[]},{kind:'user',key:'manager',roles:['manager'],scopes:[]} ] as Actor[])for(const exportCsv of [financeCsv,financeCostsCsv,financeExceptionsCsv,financePoliciesCsv,financeStatementsCsv])expect(()=>exportCsv(actor)).toThrowError(expect.objectContaining({code:'FINANCE_ROLE_REQUIRED'}));
+    for(const actor of [guild,guildApprover])for(const exportCsv of [financeCostsCsv,financeCostCreditsCsv,financeExceptionsCsv,financePoliciesCsv,financeMemberContributionsCsv])expect(()=>exportCsv(actor)).toThrowError(expect.objectContaining({code:'FINANCE_ROLE_REQUIRED'}));
+    for(const actor of [{kind:'guest',key:'guest',roles:[],scopes:[]},{kind:'user',key:'manager',roles:['manager'],scopes:[]} ] as Actor[])for(const exportCsv of [financeCsv,financeCostsCsv,financeExceptionsCsv,financePoliciesCsv,financeStatementsCsv,financeMemberContributionsCsv])expect(()=>exportCsv(actor)).toThrowError(expect.objectContaining({code:'FINANCE_ROLE_REQUIRED'}));
+  });
+
+  it('exports only verified live card captures, including refunded or unsettled orders, without identity data',()=>{
+    const insert=(suffix:string,environment:string,card:number,status:string)=>db().query("INSERT INTO member_contribution_checkouts(id,authorization_id,request_hash,portal_issuer,portal_user_id,plan_key,period_key,amount_minor,email,variant_id,product_id,environment,shopify_order_id,status,card_capture_verified,captured_at,capture_verified_at,tax_minor,refunded_subtotal_minor,refunded_tax_minor) VALUES(?1,?2,'hash','issuer','private-portal-user','member','2035-01',2000,'private@example.test','variant','product',?3,?4,?5,?6,'2035-01-20T12:00:00.000Z','2035-01-21T12:00:00.000Z',100,?7,?8)", [`${prefix}-${suffix}`,`${prefix}-auth-${suffix}`,environment,`gid://shopify/Order/${suffix==='card'?1:suffix==='refund'?2:suffix==='test'?3:4}`,status,card,suffix==='refund'?2000:0,suffix==='refund'?100:0]);
+    insert('card','shopify_live',1,'captured');
+    insert('refund','shopify_live',1,'refunded');
+    insert('unknown','shopify_live',0,'captured');
+    insert('test','shopify_test',1,'captured');
+    const result=financeMemberContributionsCsv(preparer);
+    expect(result).toContain(`${prefix}-card`);
+    expect(result).toContain(`${prefix}-refund`);
+    expect(result).not.toContain(`${prefix}-unknown`);
+    expect(result).not.toContain(`${prefix}-test`);
+    expect(result).toContain('"not_recorded_in_commerce","",""');
+    expect(result).toContain('"2100","2000","100","2100","0","refunded"');
+    expect(result).not.toContain('private-portal-user');
+    expect(result).not.toContain('private@example.test');
+    expect(result.split('\r\n').length).toBe(4);
   });
 
   it('exports every saved record with quoted text and numeric negative amounts',()=>{
@@ -87,7 +106,7 @@ describe('finance CSV exports',()=>{
     db().query('INSERT INTO users(id,display_name) VALUES(?1,?1)',[preparer.userId]);
     db().query("INSERT INTO role_assignments(user_id,role) VALUES(?1,'finance_preparer')",[preparer.userId]);
     const session=createSession(db(),preparer.userId!);
-    for(const name of ['events','costs','exceptions','policies','statements']){
+    for(const name of ['events','costs','exceptions','policies','statements','member-contributions']){
       const path=['finance',`${name}.csv`];
       const res=await apiGet(new NextRequest(`http://localhost/api/v1/finance/${name}.csv`,{headers:{cookie:`rg_commerce_session=${session}`}}),{params:Promise.resolve({path})});
       expect(res.status).toBe(200);

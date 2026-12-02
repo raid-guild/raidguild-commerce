@@ -167,6 +167,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   if(method==='GET'&&path.startsWith('finance/')){
     const exports:Record<string,()=>string>={
       'finance/collectible-gas.csv':()=>finance.financeCollectibleGasCsv(a),
+      'finance/member-contributions.csv':()=>finance.financeMemberContributionsCsv(a),
       'finance/events.csv':()=>finance.financeCsv(a),
       'finance/costs.csv':()=>finance.financeCostsCsv(a),
       'finance/cost-credits.csv':()=>finance.financeCostCreditsCsv(a),

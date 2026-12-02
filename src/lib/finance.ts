@@ -315,6 +315,15 @@ function csv(cols:string[],rows:Record<string,unknown>[]):string{
 }
 function requireOdyssyFinance(a:Actor){anyFinance(a);if(!odyssyFinance(a))throw new HttpError(403,'FINANCE_ROLE_REQUIRED');}
 
+export function financeMemberContributionsCsv(a:Actor){
+  requireOdyssyFinance(a);
+  const cols=['commerce_checkout_id','shopify_order_id','checkout_period','captured_at','capture_verified_at','payment_method','currency','contribution_minor','tax_minor','captured_total_minor','refunded_contribution_minor','refunded_tax_minor','refunded_total_minor','net_collected_minor','payment_status','settlement_status','settled_at','settlement_reference'];
+  const rows=db().query("SELECT id,shopify_order_id,period_key,captured_at,capture_verified_at,amount_minor,tax_minor,refunded_subtotal_minor,refunded_tax_minor,status FROM member_contribution_checkouts WHERE environment='shopify_live' AND card_capture_verified=1 AND captured_at IS NOT NULL AND capture_verified_at IS NOT NULL AND shopify_order_id IS NOT NULL AND status IN ('captured','refunded','disputed','needs_review') ORDER BY captured_at,id").rows.map(row=>({
+    commerce_checkout_id:row.id,shopify_order_id:row.shopify_order_id,checkout_period:row.period_key,captured_at:row.captured_at,capture_verified_at:row.capture_verified_at,payment_method:'card',currency:'USD',contribution_minor:row.amount_minor,tax_minor:row.tax_minor,captured_total_minor:row.amount_minor+row.tax_minor,refunded_contribution_minor:row.refunded_subtotal_minor,refunded_tax_minor:row.refunded_tax_minor,refunded_total_minor:row.refunded_subtotal_minor+row.refunded_tax_minor,net_collected_minor:row.amount_minor+row.tax_minor-row.refunded_subtotal_minor-row.refunded_tax_minor,payment_status:row.status,settlement_status:'not_recorded_in_commerce',settled_at:'',settlement_reference:''
+  }));
+  return csv(cols,rows);
+}
+
 export function financeCsv(a:Actor){
   anyFinance(a);
   if(!odyssyFinance(a)){
