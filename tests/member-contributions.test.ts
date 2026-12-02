@@ -28,7 +28,7 @@ function shop(testOrder=true,manual=false,paymentType='CardPaymentDetails',trans
     if(query.includes('query CommerceDraftStatus'))return {ok:true,json:async()=>({data:{draftOrder:{id:'gid://shopify/DraftOrder/303',status:financial==='PENDING'?'OPEN':'COMPLETED',order:financial==='PENDING'?null:{id:'gid://shopify/Order/404',test:testOrder,displayFinancialStatus:financial,email:'member@example.com',subtotalPriceSet:{shopMoney:amount(2000)},totalReceivedSet:{shopMoney:amount(2000)},totalRefundedSet:{shopMoney:amount(refund)},totalTaxSet:{shopMoney:amount(0)},currentTotalTaxSet:{shopMoney:amount(0)},totalShippingPriceSet:{shopMoney:amount(0)},totalDiscountsSet:{shopMoney:amount(0)},totalPriceSet:{shopMoney:amount(2000)},lineItems:{nodes:[{id:'gid://shopify/LineItem/606',quantity:1,requiresShipping:false,variant:{id:'gid://shopify/ProductVariant/202'},originalTotalSet:{shopMoney:amount(2000)},discountedTotalSet:{shopMoney:amount(2000)},totalDiscountSet:{shopMoney:amount(0)}}]},transactionsCount:{count:1},transactions:[{id:'gid://shopify/OrderTransaction/505',kind:transactionKind,status:'SUCCESS',gateway:'bogus',manualPaymentGateway:manual,test:testOrder,processedAt:'2026-11-15T12:00:00Z',createdAt:'2026-11-15T12:00:00Z',paymentDetails:transactionKind==='CAPTURE'?null:{__typename:paymentType},parentTransaction:transactionKind==='CAPTURE'?{kind:'AUTHORIZATION',status:'SUCCESS',gateway:'bogus',manualPaymentGateway:manual,test:testOrder,paymentDetails:{__typename:paymentType},...parentOverride}:null,amountSet:{shopMoney:amount(2000)}}]}}}})};
     throw Error('unexpected Shopify query');
   }));
-  return {paid(){financial='PAID'},refund(n:number){refund=n;financial='PARTIALLY_REFUNDED'},setPaymentType(value:string){paymentType=value},draftCreates(){return draftCreates}};
+  return {paid(){financial='PAID'},refund(n:number){refund=n;financial='PARTIALLY_REFUNDED'},setPaymentType(value:string){paymentType=value},setManual(value:boolean){manual=value},draftCreates(){return draftCreates}};
 }
 afterEach(()=>{
   db().query('DELETE FROM member_contribution_outbox');
@@ -82,6 +82,20 @@ describe('member contribution Shopify TEST isolation',()=>{
     expect((await db().query('SELECT payload FROM member_contribution_events WHERE checkout_id=?1',[checkout.commerceCheckoutId]).rows[0].payload).environment).toBe('shopify_live');
     expect(await deliverOneContributionEvent()).toBe(true);
   });
+  it('replays separate immutable card proof for existing live captures without changing legacy capture evidence',async()=>{
+    liveReady();const remote=shop(false,false,'LocalPaymentMethodsPaymentDetails'),checkout=await beginContributionCheckout(liveAuth());remote.paid();
+    await reconcileContributionCheckout(checkout.commerceCheckoutId);
+    const original=db().query("SELECT source_key,payload FROM member_contribution_events WHERE checkout_id=?1 AND kind='capture_verified'",[checkout.commerceCheckoutId]).rows[0];
+    const first=db().query("SELECT payload FROM member_contribution_events WHERE checkout_id=?1 AND kind='card_evidence_verified'",[checkout.commerceCheckoutId]).rows[0];
+    expect(first.payload).toMatchObject({cardCaptureVerified:false,capturedAt:'2026-11-15T12:00:00.000Z'});
+    remote.setPaymentType('CardPaymentDetails');
+    await reconcileContributionCheckout(checkout.commerceCheckoutId);
+    const proof=db().query("SELECT payload FROM member_contribution_events WHERE checkout_id=?1 AND kind='card_evidence_verified' AND source_key LIKE '%:true:%'",[checkout.commerceCheckoutId]).rows[0];
+    expect(proof.payload).toMatchObject({cardCaptureVerified:true,capturedAt:'2026-11-15T12:00:00.000Z'});
+    expect(db().query("SELECT source_key,payload FROM member_contribution_events WHERE checkout_id=?1 AND kind='capture_verified'",[checkout.commerceCheckoutId]).rows[0]).toEqual(original);
+    await reconcileContributionCheckout(checkout.commerceCheckoutId);
+    expect(db().query('SELECT * FROM member_contribution_events WHERE checkout_id=?1',[checkout.commerceCheckoutId]).rowCount).toBe(3);
+  });
   it('keeps a verified non-card payment out of the card export without changing payment acceptance',async()=>{
     liveReady();const remote=shop(false,false,'LocalPaymentMethodsPaymentDetails'),checkout=await beginContributionCheckout(liveAuth());remote.paid();
     expect((await reconcileContributionCheckout(checkout.commerceCheckoutId)).status).toBe('captured');
@@ -114,6 +128,16 @@ describe('member contribution Shopify TEST isolation',()=>{
     await expect(reconcileContributionCheckout(checkout.commerceCheckoutId)).rejects.toMatchObject({code:'CONTRIBUTION_LIVE_CAPTURE_UNVERIFIED'});
     expect(db().query('SELECT status FROM member_contribution_checkouts WHERE id=?1',[checkout.commerceCheckoutId]).rows[0].status).toBe('needs_review');
     expect(db().query('SELECT * FROM member_contribution_events WHERE checkout_id=?1',[checkout.commerceCheckoutId]).rowCount).toBe(0);
+  });
+  it('writes a durable leaderboard hold when a previously verified card moves into review',async()=>{
+    liveReady();const remote=shop(false),checkout=await beginContributionCheckout(liveAuth());remote.paid();
+    await reconcileContributionCheckout(checkout.commerceCheckoutId);
+    remote.setManual(true);
+    await expect(reconcileContributionCheckout(checkout.commerceCheckoutId)).rejects.toMatchObject({code:'CONTRIBUTION_LIVE_CAPTURE_UNVERIFIED'});
+    const proofs=db().query("SELECT payload FROM member_contribution_events WHERE checkout_id=?1 AND kind='card_evidence_verified' ORDER BY rowid",[checkout.commerceCheckoutId]).rows;
+    expect(proofs.map(row=>row.payload)).toMatchObject([{cardCaptureVerified:true},{cardCaptureVerified:false,cardEvidenceHeld:true}]);
+    expect((await reconcileContributionCheckout(checkout.commerceCheckoutId)).status).toBe('needs_review');
+    expect(db().query('SELECT * FROM member_contribution_outbox WHERE checkout_id=?1',[checkout.commerceCheckoutId]).rowCount).toBe(3);
   });
   it('creates only one draft when two callers pass variant validation concurrently',async()=>{
     ready();const remote=shop(),input=auth();

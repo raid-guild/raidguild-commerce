@@ -4,7 +4,7 @@ import {createPaidDraft,readDraftStatus,shopDomain,verifyContributionVariant,ver
 import {canonicalHash,HttpError,id} from './security';
 
 export type ContributionAuthorization={schemaVersion:1;authorizationId:string;environment:'shopify_test'|'shopify_live';policyVersion?:string|null;portalIssuer:string;portalUserId:string;planKey:string;periodKey:string;currency:'USD';amountMinor:number;receiptEmail:string;authorizedAt:string;authorizationExpiresAt:string};
-type EconomicEvent={schemaVersion:1;eventId:string;type:'capture_verified'|'refund_verified';environment:'shopify_test'|'shopify_live';authorizationId:string;commerceCheckoutId:string;shopDomain:string;orderId:string;currency:'USD';productSubtotalMinor:number;taxMinor:number;cumulativeRefundedSubtotalMinor:number;cumulativeRefundedTaxMinor:number;occurredAt:string;verifiedAt:string};
+type EconomicEvent={schemaVersion:1;eventId:string;type:'capture_verified'|'refund_verified'|'card_evidence_verified';environment:'shopify_test'|'shopify_live';authorizationId:string;commerceCheckoutId:string;shopDomain:string;orderId:string;currency:'USD';productSubtotalMinor:number;taxMinor:number;cumulativeRefundedSubtotalMinor:number;cumulativeRefundedTaxMinor:number;occurredAt:string;verifiedAt:string;cardCaptureVerified?:boolean;capturedAt?:string;cardEvidenceHeld?:true};
 const gid=/^gid:\/\/shopify\/ProductVariant\/[1-9][0-9]{0,19}$/;
 const productGid=/^gid:\/\/shopify\/Product\/[1-9][0-9]{0,19}$/;
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -86,13 +86,22 @@ export function contributionCheckoutByWebhook(payload:any):string|null{
   if(!/^[1-9][0-9]{0,19}$/.test(String(orderId)))return null;
   return db().query('SELECT id FROM member_contribution_checkouts WHERE shopify_order_id=?1',[`gid://shopify/Order/${orderId}`]).rows[0]?.id||null;
 }
-function event(sql:Sql,row:Record<string,any>,kind:EconomicEvent['type'],orderId:string,refunded:number,refundedTax:number,tax:number,sourceKey:string,occurredAt:string){
+function event(sql:Sql,row:Record<string,any>,kind:EconomicEvent['type'],orderId:string,refunded:number,refundedTax:number,tax:number,sourceKey:string,occurredAt:string,cardProof?:{verified:boolean;capturedAt:string;held?:true}){
   const eventId=createHash('sha256').update(sourceKey).digest('hex');
   const payload:EconomicEvent={schemaVersion:1,eventId,type:kind,environment:row.environment,authorizationId:row.authorization_id,commerceCheckoutId:row.id,
     shopDomain:shopDomain(),orderId,currency:'USD',productSubtotalMinor:row.amount_minor,taxMinor:tax,cumulativeRefundedSubtotalMinor:refunded,cumulativeRefundedTaxMinor:refundedTax,
-    occurredAt,verifiedAt:new Date().toISOString()};
+    occurredAt,verifiedAt:new Date().toISOString(),...(cardProof?{cardCaptureVerified:cardProof.verified,capturedAt:cardProof.capturedAt,...(cardProof.held?{cardEvidenceHeld:true as const}:{})}:{})};
   const inserted=sql.query('INSERT INTO member_contribution_events(id,source_key,checkout_id,kind,payload) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(source_key) DO NOTHING',[id('mce'),sourceKey,row.id,kind,payload]);
   if(inserted.rowCount)sql.query('INSERT INTO member_contribution_outbox(id,event_id,checkout_id,payload) VALUES(?1,?2,?3,?4)',[id('mco'),eventId,row.id,payload]);
+}
+function markContributionReview(checkoutId:string,code:string){
+  tx(sql=>{
+    const row=sql.query("UPDATE member_contribution_checkouts SET status='needs_review',error_code=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status NOT IN ('disputed','needs_review') RETURNING *",[checkoutId,code]).rows[0];
+    if(!row||row.environment!=='shopify_live'||!row.shopify_order_id||!row.captured_at)return;
+    event(sql,row,'card_evidence_verified',row.shopify_order_id,row.refunded_subtotal_minor,row.refunded_tax_minor,row.tax_minor,
+      `${row.environment}:${shopDomain()}:${row.shopify_order_id}:card_evidence_verified:hold:${code}:${row.refunded_subtotal_minor}:${row.refunded_tax_minor}:${row.captured_at}`,
+      row.captured_at,{verified:false,capturedAt:row.captured_at,held:true});
+  });
 }
 export async function reconcileContributionCheckout(checkoutId:string){
   // Stored invoices must continue reconciling even when new checkout creation
@@ -102,12 +111,12 @@ export async function reconcileContributionCheckout(checkoutId:string){
   if(row.status==='disputed'||row.status==='needs_review')return {id:row.id,status:row.status};
   try{await verifyRecoverableDraft(row.shopify_draft_id,{checkoutId:row.id,email:row.email,variantId:row.variant_id,amountMinor:row.amount_minor,strictNoDiscount:true});}
   catch(error){
-    if(error instanceof HttpError&&['DRAFT_RECOVERY_MISMATCH','DRAFT_DISCOUNT_MISMATCH'].includes(error.code))db().query("UPDATE member_contribution_checkouts SET status='needs_review',error_code=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status NOT IN ('disputed','needs_review')",[row.id,error.code]);
+    if(error instanceof HttpError&&['DRAFT_RECOVERY_MISMATCH','DRAFT_DISCOUNT_MISMATCH'].includes(error.code))markContributionReview(row.id,error.code);
     throw error;
   }
   const draft=await readDraftStatus(row.shopify_draft_id),order=draft.order;
   if(!order)return {id:row.id,status:row.status};
-  const invalid=(code:string):never=>{db().query("UPDATE member_contribution_checkouts SET status='needs_review',error_code=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status NOT IN ('disputed','needs_review')",[row.id,code]);throw new HttpError(409,code)};
+  const invalid=(code:string):never=>{markContributionReview(row.id,code);throw new HttpError(409,code)};
   const lines=order.lineItems?.nodes,received=money(order.totalReceivedSet?.shopMoney),refunded=money(order.totalRefundedSet?.shopMoney),tax=money(order.totalTaxSet?.shopMoney),currentTax=money(order.currentTotalTaxSet?.shopMoney),subtotal=money(order.subtotalPriceSet?.shopMoney),shipping=money(order.totalShippingPriceSet?.shopMoney),discount=money(order.totalDiscountsSet?.shopMoney),total=money(order.totalPriceSet?.shopMoney);
   if(order.test!==(row.environment==='shopify_test')||!/^gid:\/\/shopify\/Order\/[1-9][0-9]{0,19}$/.test(order.id)||order.email?.toLowerCase()!==row.email.toLowerCase()||lines?.length!==1||lines[0].variant?.id!==row.variant_id||lines[0].quantity!==1||lines[0].requiresShipping!==false||money(lines[0].originalTotalSet?.shopMoney)!==row.amount_minor||money(lines[0].discountedTotalSet?.shopMoney)!==row.amount_minor||money(lines[0].totalDiscountSet?.shopMoney)!==0||subtotal!==row.amount_minor||shipping!==0||discount!==0||tax===null||currentTax===null||currentTax>tax||total===null||total!==row.amount_minor+tax||received===null||refunded===null||refunded>total)return invalid('CONTRIBUTION_ORDER_MISMATCH');
   if(!order.transactionsCount||order.transactionsCount.count!==order.transactions?.length||order.transactions.length>20)return invalid('CONTRIBUTION_TRANSACTIONS_INCOMPLETE');
@@ -163,6 +172,11 @@ export async function reconcileContributionCheckout(checkoutId:string){
     const nextStatus=latest.status==='refunded'?'refunded':refunded>0?'refunded':'captured';
     sql.query("UPDATE member_contribution_checkouts SET shopify_order_id=?2,status=?3,refunded_subtotal_minor=?4,refunded_tax_minor=?5,tax_minor=?6,card_capture_verified=?7,captured_at=?8,capture_verified_at=CASE WHEN ?7=1 THEN COALESCE(capture_verified_at,?9) ELSE NULL END,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[row.id,order.id,nextStatus,refundedSubtotal,refundedTax,tax,cardCaptureVerified?1:0,capturedAt,new Date().toISOString()]);
     if(nextStatus!=='refunded'||kind==='refund_verified')event(sql,latest,kind,order.id,refundedSubtotal,refundedTax,tax!,sourceKey,occurredAt);
+    // Separate event namespace preserves immutable legacy capture hashes used by
+    // treasury attestations while replaying the Shopify card proof durably.
+    if(row.environment==='shopify_live'&&capturedAt)event(sql,latest,'card_evidence_verified',order.id,refundedSubtotal,refundedTax,tax!,
+      `${row.environment}:${shopDomain()}:${order.id}:card_evidence_verified:${refundedSubtotal}:${refundedTax}:${cardCaptureVerified}:${capturedAt}`,capturedAt,
+      {verified:cardCaptureVerified,capturedAt});
     return nextStatus;
   });
   return {id:row.id,status:settledStatus};
@@ -185,7 +199,7 @@ export async function deliverOneContributionEvent():Promise<boolean>{
   const row=tx(sql=>{
     // An abandoned claim is recoverable; the HTTP timeout is eight seconds.
     sql.query("UPDATE member_contribution_outbox SET status='pending',claimed_at=NULL WHERE status='processing' AND claimed_at<datetime(CURRENT_TIMESTAMP,'-2 minutes')");
-    return sql.query("UPDATE member_contribution_outbox SET status='processing',claimed_at=CURRENT_TIMESTAMP,attempts=attempts+1 WHERE id=(SELECT id FROM member_contribution_outbox WHERE status='pending' AND next_attempt_at<=CURRENT_TIMESTAMP ORDER BY created_at LIMIT 1) RETURNING *").rows[0];
+    return sql.query("UPDATE member_contribution_outbox SET status='processing',claimed_at=CURRENT_TIMESTAMP,attempts=attempts+1 WHERE id=(SELECT id FROM member_contribution_outbox WHERE status='pending' AND next_attempt_at<=CURRENT_TIMESTAMP ORDER BY created_at,rowid LIMIT 1) RETURNING *").rows[0];
   });
   if(!row)return false;
   let response:Response|undefined;
