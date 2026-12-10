@@ -39,7 +39,7 @@ pnpm dev
 
 For the local demo publication worker, start another terminal with the same environment and run `pnpm worker`. Open `http://127.0.0.1:3310`. Demo checkout and delivery are simulated and never contact Shopify, Printful or a processor.
 
-The public catalog supports `q`, `category=apparel|drinkware|books-zines|desk-objects`, `type=physical|digital`, and `sort=title|price_asc|price_desc`, for example `/api/v1/catalog/products?q=comic&type=physical`. The storefront exposes the same search, type and sort choices. These filters are applied to the small catalog returned by the selected provider; they do not need a separate search service.
+The public catalog supports `q`, `category=apparel|drinkware|books-zines|desk-objects|games`, `type=physical|digital`, and `sort=title|price_asc|price_desc`, for example `/api/v1/catalog/products?category=apparel&type=physical`. The storefront exposes the same choices; selected filters combine. These filters are applied to the small catalog returned by the selected provider; they do not need a separate search service. For Shopify products, set the Storefront-readable single-line `commerce.category` metafield to one of the category IDs. If it is absent or invalid, recognized Shopify apparel product types (such as `T-SHIRT`) map to Apparel; older catalog entries retain their existing mappings. Other unmapped products remain in All products.
 
 ## Verify
 

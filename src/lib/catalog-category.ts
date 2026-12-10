@@ -10,6 +10,16 @@ export const CATALOG_CATEGORIES = [
 export type CatalogCategory = typeof CATALOG_CATEGORIES[number]['id'];
 export type CategorizedProduct = {id:string;slug:string;category?:CatalogCategory|null};
 
+const categories = new Set<string>(CATALOG_CATEGORIES.map(({id})=>id));
+const apparelProductTypes = new Set(['apparel','shirts','t-shirt','t-shirts','tee','hoodie']);
+
+/** Shopify editorial metadata takes precedence over its broad product type. */
+export function categoryFromShopifyMetadata(value?:string|null,productType?:string|null):CatalogCategory|null {
+  const explicit=value?.trim().toLowerCase();
+  if(explicit&&categories.has(explicit))return explicit as CatalogCategory;
+  return apparelProductTypes.has(productType?.trim().toLowerCase()||'')?'apparel':null;
+}
+
 const byId:Record<string,CatalogCategory> = {
   'gid://shopify/Product/15469758873732':'apparel', // Printful polo
   'gid://shopify/Product/15469772210308':'apparel', // Printful hoodie
@@ -33,7 +43,8 @@ const bySlug:Record<string,CatalogCategory> = {
 };
 
 export function categoryForProduct(product:CategorizedProduct):CatalogCategory|null {
-  return product.category ?? byId[product.id] ?? bySlug[product.slug] ?? null;
+  const category=product.category?.trim().toLowerCase();
+  return (category&&categories.has(category)?category as CatalogCategory:null) ?? byId[product.id] ?? bySlug[product.slug] ?? null;
 }
 
 export function withCategory<T extends CategorizedProduct>(product:T):T&{category:CatalogCategory|null} {

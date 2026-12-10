@@ -1,10 +1,11 @@
 import { Parser } from 'htmlparser2';
 import { HttpError } from './security';
+import { categoryFromShopifyMetadata, type CatalogCategory } from './catalog-category';
 
 const version = '2026-10';
 const fields = `id handle title description descriptionHtml productType featuredImage { url altText width height }
     images(first: 50) { edges { node { url altText width height } } }
-    metafields(identifiers: [{namespace: "commerce", key: "materials"}, {namespace: "commerce", key: "care"}, {namespace: "commerce", key: "sizing"}, {namespace: "commerce", key: "creator"}, {namespace: "commerce", key: "fulfillment_provider"}, {namespace: "commerce", key: "companion_title"}, {namespace: "commerce", key: "companion_description"}, {namespace: "commerce", key: "companion_url"}]) { namespace key value }
+    metafields(identifiers: [{namespace: "commerce", key: "category"}, {namespace: "commerce", key: "materials"}, {namespace: "commerce", key: "care"}, {namespace: "commerce", key: "sizing"}, {namespace: "commerce", key: "creator"}, {namespace: "commerce", key: "fulfillment_provider"}, {namespace: "commerce", key: "companion_title"}, {namespace: "commerce", key: "companion_description"}, {namespace: "commerce", key: "companion_url"}]) { namespace key value }
     variants(first: 100) { pageInfo { hasNextPage endCursor } edges { node { id title availableForSale price { amount currencyCode } image { url altText width height } } } }`;
 const productByIdQuery = `query CommerceProduct($id: ID!) { node(id: $id) { ... on Product { ${fields} } } }`;
 const remainingVariantsQuery = `query CommerceVariants($id: ID!, $after: String!) { node(id: $id) { ... on Product { id variants(first: 100, after: $after) { pageInfo { hasNextPage endCursor } edges { node { id title availableForSale price { amount currencyCode } image { url altText width height } } } } } } }`;
@@ -24,7 +25,7 @@ type Connection = { pageInfo: { hasNextPage: boolean; endCursor: string | null }
 export type CatalogImage = { url: string; alt: string; width?: number; height?: number };
 export type ProductDetails = { materials?: string; care?: string; sizing?: string; creator?: string; fulfillmentProvider?: string };
 export type ProductCompanion = { title: string; description?: string; url: string };
-export type ShopifyProduct = { id: string; slug: string; revision: number; source: 'shopify'; body: { title: string; description: string; descriptionHtml: string; details: ProductDetails; companion?: ProductCompanion; type: 'physical' | 'digital'; priceMinor: number; currency: string; image: string; images: CatalogImage[]; variantsTruncated: boolean; variants: { id: string; title: string; available: boolean; priceMinor: number; currency: string; image?: CatalogImage }[] } };
+export type ShopifyProduct = { id: string; slug: string; revision: number; source: 'shopify'; category?: CatalogCategory|null; body: { title: string; description: string; descriptionHtml: string; details: ProductDetails; companion?: ProductCompanion; type: 'physical' | 'digital'; priceMinor: number; currency: string; image: string; images: CatalogImage[]; variantsTruncated: boolean; variants: { id: string; title: string; available: boolean; priceMinor: number; currency: string; image?: CatalogImage }[] } };
 
 function endpoint(): { url: string; token: string } {
   const domain = process.env.SHOPIFY_STORE_DOMAIN;
@@ -106,7 +107,8 @@ function normalize(item: Item): ShopifyProduct {
   const details: ProductDetails = {};
   for (const [key, label] of [['materials','materials'],['care','care'],['sizing','sizing'],['creator','creator'],['fulfillment_provider','fulfillmentProvider']] as const) if (values[key]) details[label] = values[key];
   const companion = normalizeCompanion(values);
-  return { id: item.id, slug: item.handle, revision: 1, source: 'shopify', body: { title: item.title, description: item.description || '', descriptionHtml: safeProductHtml(item.descriptionHtml || ''), details, ...(companion ? {companion} : {}), type: (item.productType || '').toLowerCase().includes('digital') ? 'digital' : 'physical', priceMinor: first.priceMinor, currency: first.currency, image: images[0]?.url || '', images, variantsTruncated: !!item.variants?.pageInfo?.hasNextPage, variants } };
+  const category=categoryFromShopifyMetadata(values.category,item.productType);
+  return { id: item.id, slug: item.handle, revision: 1, source: 'shopify', ...(category ? {category} : {}), body: { title: item.title, description: item.description || '', descriptionHtml: safeProductHtml(item.descriptionHtml || ''), details, ...(companion ? {companion} : {}), type: (item.productType || '').toLowerCase().includes('digital') ? 'digital' : 'physical', priceMinor: first.priceMinor, currency: first.currency, image: images[0]?.url || '', images, variantsTruncated: !!item.variants?.pageInfo?.hasNextPage, variants } };
 }
 
 async function withAllVariants(item: Item): Promise<Item> {

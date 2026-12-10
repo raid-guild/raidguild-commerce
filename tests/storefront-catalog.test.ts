@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { categoryForProduct, withCategory } from '../src/lib/catalog-category';
+import { categoryForProduct, categoryFromShopifyMetadata, withCategory } from '../src/lib/catalog-category';
 import { selectFeatured } from '../src/lib/storefront-featured';
 
 const item=(id:string,slug:string,type='physical')=>({id,slug,body:{title:slug,type}});
@@ -12,6 +12,14 @@ describe('editorial storefront catalog',()=>{
     expect(categoryForProduct(item('rg:digital:field-guide-pdf','field-guide-pdf','digital'))).toBe('books-zines');
     expect(categoryForProduct(item('gid://shopify/Product/42','rainbow-lounge-frog'))).toBe('desk-objects');
     expect(withCategory(item('gid://shopify/Product/42','new-product')).category).toBeNull();
+  });
+
+  it('prefers valid Shopify editorial metadata and recognizes exact apparel types',()=>{
+    expect(categoryFromShopifyMetadata('  Drinkware  ','T-SHIRT')).toBe('drinkware');
+    expect(categoryFromShopifyMetadata('invalid',' T-SHIRT ')).toBe('apparel');
+    expect(categoryFromShopifyMetadata(undefined,'Shirts')).toBe('apparel');
+    expect(categoryFromShopifyMetadata(undefined,'Shirts and accessories')).toBeNull();
+    expect(categoryForProduct({...item('gid://shopify/Product/15478713417860','glass'),category:'apparel' as const})).toBe('apparel');
   });
 
   it('prioritizes the actual featured items without repeating a fallback',()=>{

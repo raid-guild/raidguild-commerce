@@ -57,13 +57,32 @@ describe('Shopify read-only Storefront adapter', () => {
   it('filters explicit editorial categories and exposes them in catalog responses', async () => {
     preview(); configured(); vi.stubEnv('CATALOG_PROVIDER','shopify');
     const hoodie={...product('hoodie'),id:'gid://shopify/Product/15469772210308',title:'Guild hoodie'};
-    const glass={...product('glass'),id:'gid://shopify/Product/15478713417860',title:'Guild pint glass'};
+    const glass={...product('glass'),id:'gid://shopify/Product/15478713417860',title:'Guild pint glass',productType:'Drinkware'};
     vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response([{node:hoodie},{node:glass}])));
     const result=await apiGet(new NextRequest('https://preview.example/api/v1/catalog/products?category=drinkware'),{params:Promise.resolve({path:['catalog','products']})});
     expect(result.status).toBe(200);
     expect((await result.json()).items).toMatchObject([{id:glass.id,category:'drinkware'}]);
     const invalid=await apiGet(new NextRequest('https://preview.example/api/v1/catalog/products?category=not-real'),{params:Promise.resolve({path:['catalog','products']})});
     expect(invalid.status).toBe(422);
+  });
+  it('finds new shirts with both Apparel and Physical goods selected', async () => {
+    preview(); configured(); vi.stubEnv('CATALOG_PROVIDER','shopify');
+    const shirt={...product('queen-raida-tee-dark'),id:'gid://shopify/Product/15578531233924',title:'Queen Raida Tee — Dark',productType:'T-SHIRT'};
+    const digital={...product('digital-guide'),id:'gid://shopify/Product/999',productType:'Digital download',metafields:[{namespace:'commerce',key:'category',value:'apparel'}]};
+    const fetcher=vi.fn().mockResolvedValue(response([{node:shirt},{node:digital}]));
+    vi.stubGlobal('fetch',fetcher);
+    const get=async(suffix:string)=>{
+      const result=await apiGet(new NextRequest(`https://preview.example/api/v1/catalog/products${suffix}`),{params:Promise.resolve({path:['catalog','products']})});
+      expect(result.status).toBe(200);
+      return (await result.json()).items;
+    };
+    expect((await get('?category=apparel')).map((item:{id:string})=>item.id)).toContain(shirt.id);
+    expect((await get('?type=physical')).map((item:{id:string})=>item.id)).toContain(shirt.id);
+    expect(await get('?category=apparel&type=physical')).toMatchObject([{id:shirt.id,category:'apparel',body:{type:'physical'}}]);
+    const detail=await apiGet(new NextRequest('https://preview.example/api/v1/catalog/products/queen-raida-tee-dark'),{params:Promise.resolve({path:['catalog','products','queen-raida-tee-dark']})});
+    expect(detail.status).toBe(200);
+    expect((await detail.json()).category).toBe('apparel');
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).query).toContain('key: "category"');
   });
   it('normalizes availability, variant prices and currency, including pagination', async () => {
     configured();
