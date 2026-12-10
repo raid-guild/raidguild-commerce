@@ -42,7 +42,7 @@ export type ReadyCheckout={id:string;quoteId:string;checkoutUrl:string;collectib
 type Common={browser:Pick<Window,'open'|'location'>;slug:string;isCurrent:()=>boolean;setPending:(tab:Window|null)=>void;onMessage:(message:string)=>void;friendly:(error:unknown)=>string};
 
 export async function preparePaidCheckout(input:Common&{
-  quoteId:string;choice:CheckoutChoice;create:()=>Promise<{id:unknown;checkoutUrl:unknown}>;
+  quoteId?:string;choice:CheckoutChoice;create:()=>Promise<{id:unknown;checkoutUrl:unknown;quoteId?:string}>;
   saveCollectible:(id:string,choice:CheckoutChoice)=>Promise<unknown>;
   onRecent:(id:string)=>void;onReady:(ready:ReadyCheckout)=>void;
 }):Promise<void>{
@@ -55,7 +55,9 @@ export async function preparePaidCheckout(input:Common&{
     input.onRecent(out.id);
     const checkoutUrl=validCheckoutUrl(out.checkoutUrl);
     if(!checkoutUrl)throw new Error('Shopify returned an invalid checkout link. Check the recent order status before trying again.');
-    const ready={id:out.id,quoteId:input.quoteId,checkoutUrl,collectibleChoice:input.choice,collectiblePending:input.choice.enabled};
+    const quoteId=out.quoteId||input.quoteId;
+    if(!quoteId)throw new Error('Checkout quote was not returned.');
+    const ready={id:out.id,quoteId,checkoutUrl,collectibleChoice:input.choice,collectiblePending:input.choice.enabled};
     input.onReady(ready);
     if(input.choice.enabled){
       try{await input.saveCollectible(out.id,input.choice)}catch(e){

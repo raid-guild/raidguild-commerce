@@ -21,10 +21,20 @@ export function assertConfig(): void {
   if (!process.env.APP_ORIGIN || !process.env.SQLITE_PATH) throw new Error('APP_ORIGIN and SQLITE_PATH are required');
 }
 export class HttpError extends Error { constructor(public status: number, public code: string, message = code) { super(message); } }
+export function allowedBrowserOrigins():string[]{
+  const canonical=process.env.APP_ORIGIN;
+  if(!canonical)throw new HttpError(503,'APP_ORIGIN_NOT_CONFIGURED');
+  const aliases=(process.env.COMMERCE_ADDITIONAL_ORIGINS||'').split(',').map(value=>value.trim()).filter(Boolean);
+  for(const value of aliases){
+    try{const url=new URL(value);if(url.protocol!=='https:'||url.origin!==value||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw Error()}
+    catch{throw new HttpError(503,'INVALID_ADDITIONAL_ORIGIN')}
+  }
+  return [canonical,...aliases];
+}
 export function requireOrigin(req: Request): void {
   assertConfig();
   const origin = req.headers.get('origin');
-  if (origin !== process.env.APP_ORIGIN) throw new HttpError(403, 'BAD_ORIGIN');
+  if (!origin||!allowedBrowserOrigins().includes(origin)) throw new HttpError(403, 'BAD_ORIGIN');
 }
 function getCookie(req: Request, name: string): string | undefined {
   return req.headers.get('cookie')?.split(';').map(s => s.trim()).find(s => s.startsWith(name + '='))?.slice(name.length+1);
