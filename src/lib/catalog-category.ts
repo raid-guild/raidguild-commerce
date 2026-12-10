@@ -5,6 +5,7 @@ export const CATALOG_CATEGORIES = [
   {id:'books-zines',label:'Books & zines'},
   {id:'desk-objects',label:'Desk objects'},
   {id:'games',label:'Games'},
+  {id:'apps',label:'Apps'},
 ] as const;
 
 export type CatalogCategory = typeof CATALOG_CATEGORIES[number]['id'];

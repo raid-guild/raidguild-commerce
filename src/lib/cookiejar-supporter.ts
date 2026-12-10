@@ -27,7 +27,7 @@ export function cookiejarPaymentMinimumMinor(){
 }
 export function cookiejarProduct(){
   const suggested=cookiejarSuggestedMinor(),minimum=cookiejarPaymentMinimumMinor();
-  return {id:COOKIEJAR_SUPPORTER_ID,slug:COOKIEJAR_SUPPORTER_SLUG,revision:1,source:'local-digital' as const,body:{
+  return {id:COOKIEJAR_SUPPORTER_ID,slug:COOKIEJAR_SUPPORTER_SLUG,category:'apps' as const,revision:1,source:'local-digital' as const,body:{
     title:'CookieJar Supporter Pass',
     description:'Support CookieJar with a contribution of your choice. This purchase is a receipt of support; it does not unlock features or grant governance rights.',
     type:'digital' as const,priceMinor:suggested,currency:'USD',image:'/cookiejar-supporter.svg',

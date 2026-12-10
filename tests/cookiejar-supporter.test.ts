@@ -57,7 +57,7 @@ afterEach(()=>{
 describe('CookieJar supporter checkout',()=>{
   it('quotes guests without Portal or a PDF asset, with a $0.50 minimum and repeatable contributions',async()=>{
     ready();const a=guest();
-    expect(cookiejarProduct()).toMatchObject({id:COOKIEJAR_SUPPORTER_ID,slug:COOKIEJAR_SUPPORTER_SLUG,body:{type:'digital',pricing:{minimumMinor:50}}});
+    expect(cookiejarProduct()).toMatchObject({id:COOKIEJAR_SUPPORTER_ID,slug:COOKIEJAR_SUPPORTER_SLUG,category:'apps',body:{type:'digital',pricing:{minimumMinor:50}}});
     await expect(createQuote(a,{productId:COOKIEJAR_SUPPORTER_ID,amountMinor:0})).rejects.toMatchObject({code:'INVALID_AMOUNT'});
     expect((await createQuote(a,{productId:COOKIEJAR_SUPPORTER_ID,amountMinor:49})).status).toBe('below_payment_cost');
     const first=await createQuote(a,{productId:COOKIEJAR_SUPPORTER_ID,amountMinor:50});
