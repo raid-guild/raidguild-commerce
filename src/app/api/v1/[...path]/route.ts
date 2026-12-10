@@ -9,6 +9,7 @@ import { appMode, assertPreviewReadOnly, catalogProvider, publicConfig } from '@
 import { shopifyCatalog, shopifyProduct } from '@/lib/shopify';
 import * as pricing from '@/lib/pricing';
 import {DUNE_PASS_ID,DUNE_PASS_SLUG,claimDunePass,dunePassEnabled,dunePassLibrary,activeDuneAccess,duneEnvironment} from '@/lib/access-entitlements';
+import {COOKIEJAR_SUPPORTER_ID,COOKIEJAR_SUPPORTER_SLUG,COOKIEJAR_SHOPIFY_PRODUCT_ID,cookiejarEnabled,cookiejarProduct} from '@/lib/cookiejar-supporter';
 import * as paid from '@/lib/paid-checkout';
 import * as finance from '@/lib/finance';
 import * as creator from '@/lib/creator';
@@ -46,10 +47,11 @@ async function publicCatalog():Promise<{items:CatalogItem[];degraded:null|{shopi
   let items:CatalogItem[]=[];
   let degraded:null|{shopifyUnavailable:true;message:string}=null;
   if(catalogProvider()==='shopify'){
-    try{const products=await shopifyCatalog();const visible=await Promise.all(products.map(item=>creator.catalogVisible(item.id)));items=products.filter((item,index)=>visible[index]&&publicProductAllowed(item.id));}catch(e){if(!pricing.digitalPocEnabled()&&!dunePassEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
+    try{const products=await shopifyCatalog();const visible=await Promise.all(products.map(item=>creator.catalogVisible(item.id)));items=products.filter((item,index)=>item.id!==COOKIEJAR_SHOPIFY_PRODUCT_ID&&visible[index]&&publicProductAllowed(item.id));}catch(e){if(!pricing.digitalPocEnabled()&&!dunePassEnabled()&&!cookiejarEnabled())throw e;degraded={shopifyUnavailable:true,message:'Physical catalog temporarily unavailable.'}}
   }else items=(d.catalog() as CatalogItem[]).filter(item=>publicProductAllowed(item.id));
   if(pricing.digitalPocEnabled()&&publicProductAllowed(pricing.FIELD_GUIDE_ID))items.push(pricing.fieldGuideProduct());
   if(dunePassEnabled()&&publicProductAllowed(DUNE_PASS_ID))items.push(pricing.dunePassProduct());
+  if(cookiejarEnabled()&&publicProductAllowed(COOKIEJAR_SUPPORTER_ID))items.push(cookiejarProduct());
   return {items:items.map(withCategory),degraded};
 }
 async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
@@ -60,7 +62,7 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
   const creatorMutation=creator.creatorEnabled()&&p[0]==='creator'&&['POST','PATCH'].includes(method);
   const collectibleMutation=['POST','DELETE'].includes(method)&&p[0]==='checkouts'&&p[2]==='collectible'&&!p[3];
   const portalLogout=method==='POST'&&path==='session/logout';
-  if(method!=='GET'&&!(collectibleMutation||creatorMutation||method==='PATCH'&&path==='manage/storefront'||(pricing.digitalPocEnabled()||dunePassEnabled()||process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT==='true')&&(pricingMutation||portalLogout||financeMutation)||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/checkouts','physical/test-checkouts'].includes(path)||creator.creatorEnabled()&&portalLogout)) assertPreviewReadOnly();
+  if(method!=='GET'&&!(collectibleMutation||creatorMutation||method==='PATCH'&&path==='manage/storefront'||(pricing.digitalPocEnabled()||dunePassEnabled()||cookiejarEnabled()||process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT==='true')&&(pricingMutation||portalLogout||financeMutation)||process.env.APP_MODE==='preview'&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'&&method==='POST'&&['pricing/quotes','physical/checkouts','physical/test-checkouts'].includes(path)||creator.creatorEnabled()&&portalLogout)) assertPreviewReadOnly();
   if(method==='GET'&&p[0]==='collectibles'&&p[1]&&['metadata','artwork'].includes(p[2])&&!p[3]){
     const row=collectibles.publicCollectible(p[1]);
     if(p[2]==='metadata')return Response.json(JSON.parse(row.metadata),{headers:{'Cache-Control':'public,max-age=31536000,immutable'}});
@@ -77,12 +79,14 @@ async function dispatch(req:NextRequest,ctx:Ctx):Promise<Response>{
     const identifier=p[2]==='gid:'&&p[3]==='shopify'?`gid://${p.slice(3).join('/')}`:p.slice(2).join('/');
     if(pricing.digitalPocEnabled()&&[pricing.FIELD_GUIDE_ID,pricing.FIELD_GUIDE_SLUG].includes(identifier)){if(!publicProductAllowed(pricing.FIELD_GUIDE_ID))throw new HttpError(404,'NOT_FOUND');return json(withCategory(pricing.fieldGuideProduct()));}
     if(dunePassEnabled()&&[DUNE_PASS_ID,DUNE_PASS_SLUG].includes(identifier)){if(!publicProductAllowed(DUNE_PASS_ID))throw new HttpError(404,'NOT_FOUND');return json(withCategory(pricing.dunePassProduct()));}
+    if(cookiejarEnabled()&&[COOKIEJAR_SUPPORTER_ID,COOKIEJAR_SUPPORTER_SLUG].includes(identifier)){if(!publicProductAllowed(COOKIEJAR_SUPPORTER_ID))throw new HttpError(404,'NOT_FOUND');return json(withCategory(cookiejarProduct()));}
+    if(identifier===COOKIEJAR_SHOPIFY_PRODUCT_ID)throw new HttpError(404,'NOT_FOUND');
     const product=catalogProvider()==='shopify'?await shopifyProduct(identifier):d.product(identifier);
     if(!publicProductAllowed(product.id))throw new HttpError(404,'NOT_FOUND');
     if(catalogProvider()==='shopify'&&!await creator.catalogVisible(product.id))throw new HttpError(404,'NOT_FOUND');
     return json(withCategory(product as CatalogItem));
   }
-  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&!dunePassEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT!=='true'&&!creator.creatorEnabled()&&path!=='manage/storefront') throw new HttpError(404,'PREVIEW_ONLY');
+  if(appMode()==='preview'&&!pricing.digitalPocEnabled()&&!dunePassEnabled()&&!cookiejarEnabled()&&process.env.ENABLE_PHYSICAL_TEST_CHECKOUT!=='true'&&process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT!=='true'&&!creator.creatorEnabled()&&path!=='manage/storefront') throw new HttpError(404,'PREVIEW_ONLY');
   const a=await actor(req);
   if(method!=='GET') browserMutation(req);
   if(path==='manage/storefront'){

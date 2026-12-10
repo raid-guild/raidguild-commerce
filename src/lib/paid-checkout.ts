@@ -1,17 +1,18 @@
 import {sendTransactionalEmail} from './transactional-email';
 import { queuePaidCollectible } from './collectibles';
 import { fieldGuideProduct,dunePassProduct } from './pricing';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import {COOKIEJAR_SUPPORTER_ID,COOKIEJAR_SHOPIFY_PRODUCT_ID,cookiejarProduct,cookiejarReturnUrl,cookiejarVariantId} from './cookiejar-supporter';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { db, tx, type Sql } from './db';
-import { paidCheckoutReadiness,dunePaidReadiness, physicalCheckoutReadiness, physicalCheckoutEvidence, physicalCheckoutMode, type PhysicalCheckoutMode } from './config';
+import { paidCheckoutReadiness,dunePaidReadiness,cookiejarPaidReadiness, physicalCheckoutReadiness, physicalCheckoutEvidence, physicalCheckoutMode, type PhysicalCheckoutMode } from './config';
 import { assertBoundProductCurrent } from './creator';
 import { currentAsset, FIELD_GUIDE_ID } from './pricing';
 import {DUNE_PASS_ID,DUNE_CAPABILITY,activeDuneAccess,duneEnvironment,dunePassEnabled,duneReturnUrl,requirePortalBuyer} from './access-entitlements';
 import { shopifyProduct } from './shopify';
 import { requireCurrentPhysicalPrice } from './physical-price';
-import { createPaidDraft, readDraftStatus, shopDomain, verifyDigitalVariant, verifyPhysicalVariant, verifyRecoverableDraft, type DraftStatus } from './shopify-admin';
+import { createPaidDraft, readDraftStatus, shopDomain, verifyDigitalVariant, verifyCookiejarVariant, verifyPhysicalVariant, verifyRecoverableDraft, type DraftStatus } from './shopify-admin';
 import { type Actor, hash, HttpError, id, token } from './security';
 import {contributionCheckoutByWebhook,reconcileContributionCheckout} from './member-contributions';
 
@@ -68,8 +69,9 @@ async function beginCheckout(a:Actor,quoteId:string,email:string,physical:boolea
   const initial=db().query("SELECT * FROM price_quotes WHERE id=?1 AND actor_key=?2 AND expires_at>CURRENT_TIMESTAMP",[quoteId,a.key]).rows[0];
   if(!initial)throw new HttpError(404,'QUOTE_NOT_FOUND');
   const dune=!physical&&initial.product_id===DUNE_PASS_ID;
+  const cookiejar=!physical&&initial.product_id===COOKIEJAR_SUPPORTER_ID;
   const physicalMode=physical?initial.snapshot?.checkoutMode as PhysicalCheckoutMode:null;
-  const reasons=physical?physicalMode!==physicalCheckoutMode()?['PHYSICAL_CHECKOUT_MODE_MISMATCH']:physicalCheckoutReadiness(initial.product_id,physicalMode):dune?dunePaidReadiness():paidCheckoutReadiness();if(reasons.length)throw new HttpError(503,reasons[0]);
+  const reasons=physical?(physicalMode!==physicalCheckoutMode()?['PHYSICAL_CHECKOUT_MODE_MISMATCH']:physicalCheckoutReadiness(initial.product_id,physicalMode)):dune?dunePaidReadiness():cookiejar?cookiejarPaidReadiness():paidCheckoutReadiness();if(reasons.length)throw new HttpError(503,reasons[0]);
   if(dune){const duneUser=requirePortalBuyer(a);if(initial.user_id!==duneUser||initial.snapshot?.environment!==duneEnvironment()||activeDuneAccess(duneUser))throw new HttpError(409,'DUNE_ACCESS_ALREADY_UNLOCKED');}
   let physicalSnapshot:Record<string,unknown>={};
   if(physical){
@@ -85,24 +87,25 @@ async function beginCheckout(a:Actor,quoteId:string,email:string,physical:boolea
     const price=requireCurrentPhysicalPrice(a,product.id,variant.id,variant.priceMinor,physicalMode!,{finalMinor:initial.final_minor,discountBps:initial.discount_bps,costFingerprint:initial.snapshot.costFingerprint});
     physicalSnapshot={...initial.snapshot,productTitle:product.body.title,variantTitle:variant.title,image:variant.image?.url||product.body.image,imageFallback:product.body.image,retailMinor:variant.priceMinor,discountMinor:price.discountMinor};
   }
-  if(!physical){const product=dune?dunePassProduct():fieldGuideProduct();physicalSnapshot={productTitle:product.body.title,variantTitle:dune?'Campaign pass':'PDF',image:product.body.image,...(dune?{environment:duneEnvironment(),deliveryKind:'entitlement',capability:DUNE_CAPABILITY}:{})};}
+  if(!physical){const product=dune?dunePassProduct():cookiejar?cookiejarProduct():fieldGuideProduct();physicalSnapshot={productTitle:product.body.title,variantTitle:dune?'Campaign pass':cookiejar?'Supporter pass':'PDF',image:product.body.image,...(dune?{environment:duneEnvironment(),deliveryKind:'entitlement',capability:DUNE_CAPABILITY}:cookiejar?{environment:process.env.COMMERCE_CHECKOUT_MODE==='live'?'live':'test',deliveryKind:'supporter_receipt',returnUrl:cookiejarReturnUrl()}:{})};}
   const outcome=tx(sql=>{
     const q=sql.query("SELECT * FROM price_quotes WHERE id=?1 AND actor_key=?2 AND status=?3 AND expires_at>CURRENT_TIMESTAMP",[quoteId,a.key,physical?(physicalMode==='live'?'ready_physical_live':'ready_physical_test'):'ready_paid']).rows[0];
-    if(!q||(!physical&&q.product_id!==(dune?DUNE_PASS_ID:FIELD_GUIDE_ID))||!q.final_minor||q.currency!=='USD')throw new HttpError(404,'QUOTE_NOT_FOUND');
+    if(!q||(!physical&&q.product_id!==(dune?DUNE_PASS_ID:cookiejar?COOKIEJAR_SUPPORTER_ID:FIELD_GUIDE_ID))||!q.final_minor||q.currency!=='USD')throw new HttpError(404,'QUOTE_NOT_FOUND');
     if(dune&&(q.user_id!==userId||q.snapshot?.environment!==duneEnvironment()||!dunePassEnabled()))throw new HttpError(404,'QUOTE_NOT_FOUND');
-    const asset=physical||dune?null:currentAsset();
-    if(!physical&&!dune&&q.snapshot.assetSha256!==asset?.sha256)throw new HttpError(409,'DIGITAL_ASSET_VERSION_CHANGED');
+    if(cookiejar&&(q.snapshot?.deliveryKind!=='supporter_receipt'||q.snapshot?.checkoutMode!==process.env.COMMERCE_CHECKOUT_MODE))throw new HttpError(409,'COOKIEJAR_CHECKOUT_MODE_CHANGED');
+    const asset=physical||dune||cookiejar?null:currentAsset();
+    if(!physical&&!dune&&!cookiejar&&q.snapshot.assetSha256!==asset?.sha256)throw new HttpError(409,'DIGITAL_ASSET_VERSION_CHANGED');
     const prior=sql.query('SELECT * FROM checkout_attempts WHERE quote_id=?1',[quoteId]).rows[0];
     if(prior){if(prior.email.toLowerCase()!==email.toLowerCase())throw new HttpError(409,'QUOTE_ALREADY_CHECKED_OUT');return {checkout:prior,created:false};}
     const checkoutId=id('chk');
-    sql.query("INSERT INTO checkout_attempts(id,quote_id,actor_key,user_id,email,product_id,asset_sha256,variant_id,amount_minor,currency,product_kind,checkout_mode,product_snapshot,delivery_kind,entitlement_key) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'USD',?10,?11,?12,?13,?14)",[checkoutId,quoteId,a.key,userId,email,q.product_id,asset?.sha256||(dune?'not-applicable:entitlement':'not-applicable:physical'),physical?q.variant_id:dune?process.env.DUNE_RELAY_PASS_SHOPIFY_VARIANT_ID:process.env.FIELD_GUIDE_SHOPIFY_VARIANT_ID,q.final_minor,physical?'physical':'digital',process.env.COMMERCE_CHECKOUT_MODE,physicalSnapshot,dune?'entitlement':'download',dune?DUNE_CAPABILITY:null]);
+    sql.query("INSERT INTO checkout_attempts(id,quote_id,actor_key,user_id,email,product_id,asset_sha256,variant_id,amount_minor,currency,product_kind,checkout_mode,product_snapshot,delivery_kind,entitlement_key) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'USD',?10,?11,?12,?13,?14)",[checkoutId,quoteId,a.key,userId,email,q.product_id,asset?.sha256||(dune?'not-applicable:entitlement':cookiejar?'not-applicable:supporter':'not-applicable:physical'),physical?q.variant_id:dune?process.env.DUNE_RELAY_PASS_SHOPIFY_VARIANT_ID:cookiejar?cookiejarVariantId():process.env.FIELD_GUIDE_SHOPIFY_VARIANT_ID,q.final_minor,physical?'physical':'digital',process.env.COMMERCE_CHECKOUT_MODE,physicalSnapshot,dune||cookiejar?'entitlement':'download',dune?DUNE_CAPABILITY:null]);
     sql.query('INSERT INTO audit_events(id,actor_key,action,resource_id,detail) VALUES(?1,?2,?3,?4,?5)',[id('evt'),a.key,'checkout.prepare',checkoutId,{productKind:physical?'physical':'digital',assetSha256:asset?.sha256||null}]);
     return {checkout:sql.query('SELECT * FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0],created:true};
   });
   const {checkout,created}=outcome;
   if(checkout.status==='pending'&&checkout.invoice_url)return {id:checkout.id,status:'pending',checkoutUrl:checkout.invoice_url};
   if(!created||checkout.status!=='creating'||checkout.shopify_draft_id)throw new HttpError(409,'CHECKOUT_REVIEW_REQUIRED');
-  try{if(physical){await assertBoundProductCurrent(checkout.product_id);requireCurrentPhysicalPrice(a,checkout.product_id,checkout.variant_id,checkout.product_snapshot.retailMinor,physicalMode!,{finalMinor:checkout.amount_minor,discountBps:initial.discount_bps,costFingerprint:checkout.product_snapshot.costFingerprint});await verifyPhysicalVariant(checkout.variant_id,checkout.product_id,checkout.product_snapshot.retailMinor);}else await verifyDigitalVariant(checkout.variant_id);}catch(e){db().query("UPDATE checkout_attempts SET status='needs_review',error_code=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='creating'",[checkout.id,e instanceof HttpError?e.code:'SHOPIFY_ADMIN_UNAVAILABLE']);throw e;}
+  try{if(physical){await assertBoundProductCurrent(checkout.product_id);requireCurrentPhysicalPrice(a,checkout.product_id,checkout.variant_id,checkout.product_snapshot.retailMinor,physicalMode!,{finalMinor:checkout.amount_minor,discountBps:initial.discount_bps,costFingerprint:checkout.product_snapshot.costFingerprint});await verifyPhysicalVariant(checkout.variant_id,checkout.product_id,checkout.product_snapshot.retailMinor);}else if(cookiejar)await verifyCookiejarVariant(checkout.variant_id,COOKIEJAR_SHOPIFY_PRODUCT_ID);else await verifyDigitalVariant(checkout.variant_id);}catch(e){db().query("UPDATE checkout_attempts SET status='needs_review',error_code=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='creating'",[checkout.id,e instanceof HttpError?e.code:'SHOPIFY_ADMIN_UNAVAILABLE']);throw e;}
   // A second request during a lost Shopify response must never create a second payable draft.
   let draft:{id:string;invoiceUrl:string};
   try{draft=await createPaidDraft({checkoutId:checkout.id,variantId:checkout.variant_id,amountMinor:checkout.amount_minor,email:checkout.email,physical,baseMinor:physical?checkout.product_snapshot.retailMinor:undefined,discountMinor:physical?checkout.product_snapshot.discountMinor:undefined});}
@@ -158,6 +161,7 @@ export async function recoverCheckout(a:Actor,checkoutId:string,input:{action:'r
   if(input.action==='retry_predraft'){
     if(!['DIGITAL_VARIANT_NOT_VERIFIED','PHYSICAL_VARIANT_NOT_VERIFIED','SHOPIFY_ADMIN_UNAVAILABLE','SHOPIFY_ADMIN_AUTH_FAILED','SHOPIFY_ADMIN_INVALID_RESPONSE'].includes(row.error_code))throw new HttpError(409,'DRAFT_CREATION_MAY_HAVE_SUCCEEDED');
     if(row.product_kind==='physical')throw new HttpError(409,'NEW_PHYSICAL_QUOTE_REQUIRED');
+    else if(row.product_id===COOKIEJAR_SUPPORTER_ID)await verifyCookiejarVariant(row.variant_id,COOKIEJAR_SHOPIFY_PRODUCT_ID);
     else await verifyDigitalVariant(row.variant_id);
     const claimed=tx(sql=>{
       const changed=sql.query("UPDATE checkout_attempts SET status='creating',error_code=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='needs_review' AND shopify_draft_id IS NULL",[checkoutId]);
@@ -260,6 +264,7 @@ export async function reconcileCheckout(checkoutId:string):Promise<{id:string;st
   const subtotal=money(order.subtotalPriceSet?.shopMoney);
   const lines=order.lineItems?.nodes;
   const physical=attempt.product_kind==='physical';
+  const cookiejar=!physical&&attempt.product_id===COOKIEJAR_SUPPORTER_ID;
   const fail=(code:string,status=409):HttpError=>{
     if(physical)db().query("UPDATE checkout_attempts SET status='needs_review',error_code=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[checkoutId,code]);
     return new HttpError(status,code);
@@ -286,7 +291,11 @@ export async function reconcileCheckout(checkoutId:string):Promise<{id:string;st
   const capture=order.transactions?.filter(t=>t.status==='SUCCESS'&&['SALE','CAPTURE'].includes(t.kind)&&!['manual','custom'].includes(t.gateway?.toLowerCase())).reduce((n,t)=>n+(money(t.amountSet?.shopMoney)||0),0)||0;
   const paid=['PAID','PARTIALLY_REFUNDED','REFUNDED'].includes(status||'')&&capture>=total!&&received>=total!&&subtotal===attempt.amount_minor&&order.email?.toLowerCase()===attempt.email.toLowerCase();
   if(!paid){if(['PAID','PARTIALLY_REFUNDED','REFUNDED'].includes(status||''))throw fail('PAYMENT_NEEDS_REVIEW');if(physical&&order.cancelledAt){db().query("UPDATE checkout_attempts SET status='failed',fulfillment_status='cancelled',shopify_cancelled_at=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('creating','pending','needs_review')",[checkoutId,order.cancelledAt]);return {id:checkoutId,status:'failed'};}return {id:checkoutId,status:attempt.status};}
-  const fullyRefunded=physical?refunded>=total!||status==='REFUNDED':refunded>=attempt.amount_minor||status==='REFUNDED';
+  const digitalTaxRefunded=tax-currentTax;
+  const cookiejarProductRefunded=refunded-digitalTaxRefunded;
+  if(cookiejar&&(attempt.delivery_kind!=='entitlement'||attempt.product_snapshot?.deliveryKind!=='supporter_receipt'||attempt.product_snapshot?.environment!==(attempt.checkout_mode==='live'?'live':'test')||digitalTaxRefunded<0||digitalTaxRefunded>tax||cookiejarProductRefunded<0||cookiejarProductRefunded>attempt.amount_minor))throw fail('COOKIEJAR_RECEIPT_MISMATCH');
+  if(cookiejar&&status==='REFUNDED'&&cookiejarProductRefunded<attempt.amount_minor)throw fail('COOKIEJAR_REFUND_ALLOCATION_NEEDS_REVIEW');
+  const fullyRefunded=physical?refunded>=total!||status==='REFUNDED':cookiejar?cookiejarProductRefunded>=attempt.amount_minor:refunded>=attempt.amount_minor||status==='REFUNDED';
   return tx(sql=>{
     const current=sql.query('SELECT * FROM checkout_attempts WHERE id=?1',[checkoutId]).rows[0];
     if(current.shopify_order_id&&current.shopify_order_id!==order.id)throw new HttpError(409,'ORDER_BINDING_CONFLICT');
@@ -300,6 +309,10 @@ export async function reconcileCheckout(checkoutId:string):Promise<{id:string;st
         if(!current.user_id||!['test','live'].includes(current.product_snapshot?.environment)||current.product_snapshot.environment!==(current.checkout_mode==='shopify_test'?'test':'live'))throw new HttpError(409,'DUNE_IDENTITY_OR_ENVIRONMENT_MISMATCH');
         sql.query("INSERT INTO commerce_access_grants(id,user_id,product_id,capability,environment,source_kind,source_ref,checkout_id) VALUES(?1,?2,?3,?4,?5,'paid_checkout',?6,?6) ON CONFLICT(environment,capability,source_kind,source_ref) DO NOTHING",[id('acg'),current.user_id,DUNE_PASS_ID,DUNE_CAPABILITY,current.product_snapshot.environment,checkoutId]);
         sql.query("INSERT INTO outbox(id,kind,payload) VALUES(?1,'paid_dune_receipt',?2)",[id('out'),{checkoutId,email:current.email,gameUrl:duneReturnUrl()}]);
+      }
+      if(cookiejar){
+        sql.query("INSERT INTO cookiejar_supporter_purchases(checkout_id,environment,paid_minor,refunded_product_minor,status) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(checkout_id) DO NOTHING",[checkoutId,current.product_snapshot.environment,current.amount_minor,cookiejarProductRefunded,fullyRefunded?'refunded':'active']);
+        if(!fullyRefunded)sql.query("INSERT INTO outbox(id,kind,payload) VALUES(?1,'paid_cookiejar_receipt',?2)",[id('out'),{checkoutId,email:current.email,returnUrl:current.product_snapshot.returnUrl}]);
       }
       if(!physical&&refunded===0&&current.delivery_kind==='download'){
         sql.query("INSERT INTO paid_digital_grants(id,checkout_id,user_id,product_id,asset_sha256) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(checkout_id) DO NOTHING",[id('pgr'),checkoutId,current.user_id,FIELD_GUIDE_ID,current.asset_sha256]);
@@ -320,16 +333,21 @@ export async function reconcileCheckout(checkoutId:string):Promise<{id:string;st
       const taxRefunded=tax-currentTax;
       if(taxRefunded<current.refunded_tax_minor||taxRefunded>refunded||taxRefunded<0)throw new HttpError(409,'TAX_REFUND_NEEDS_REVIEW');
       const taxDelta=taxRefunded-current.refunded_tax_minor;
-      event(sql,checkoutId,`refund:${order.id}:${refunded}`,'refund',-(delta-taxDelta),'shopify',{orderId:order.id,cumulativeMinor:refunded});
+      if(delta>taxDelta)event(sql,checkoutId,`refund:${order.id}:${refunded}`,'refund',-(delta-taxDelta),'shopify',{orderId:order.id,cumulativeMinor:refunded});
       if(taxDelta>0)event(sql,checkoutId,`tax_refund:${order.id}:${taxRefunded}`,'sales_tax_refunded',-taxDelta,'shopify',{orderId:order.id,cumulativeMinor:taxRefunded});
     }
     const shippingRefunded=physical?refundRows.reduce((n,r)=>n+r.shipping,0):0;
     const taxRefunded=physical?refundRows.reduce((n,r)=>n+r.tax,0):tax-currentTax;
+    if(cookiejar){
+      const previous=sql.query('SELECT refunded_product_minor FROM cookiejar_supporter_purchases WHERE checkout_id=?1',[checkoutId]).rows[0];
+      if(!previous||previous.refunded_product_minor>cookiejarProductRefunded)throw new HttpError(409,'COOKIEJAR_REFUND_REGRESSION');
+      sql.query('UPDATE cookiejar_supporter_purchases SET refunded_product_minor=?2,status=?3,updated_at=CURRENT_TIMESTAMP WHERE checkout_id=?1',[checkoutId,cookiejarProductRefunded,fullyRefunded?'refunded':'active']);
+    }
     if(physical&&(shippingRefunded>shipping!||taxRefunded>tax||refundRows.reduce((n,r)=>n+r.product,0)>attempt.amount_minor))throw new HttpError(409,'REFUND_ALLOCATION_NEEDS_REVIEW');
     const fulfillment=physical?(order.cancelledAt?'cancelled':order.fulfillments?.some(f=>f.status==='SUCCESS')?'shipped':order.displayFulfillmentStatus||'unfulfilled'):'unknown';
     sql.query('UPDATE checkout_attempts SET shopify_order_id=?2,status=?3,refunded_minor=?4,refunded_tax_minor=?5,refunded_shipping_minor=?6,shipping_minor=?7,tax_minor=?8,checkout_mode=?9,fulfillment_status=?10,shopify_cancelled_at=?11,updated_at=CURRENT_TIMESTAMP WHERE id=?1',[checkoutId,order.id,fullyRefunded?'refunded':'paid',refunded,taxRefunded,shippingRefunded,shipping,tax,attempt.checkout_mode,fulfillment,order.cancelledAt||null]);
     if(!physical&&refunded>0){sql.query("UPDATE paid_digital_grants SET status='revoked' WHERE checkout_id=?1",[checkoutId]);sql.query("UPDATE commerce_access_grants SET status='revoked',revoked_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE checkout_id=?1 AND source_kind='paid_checkout'",[checkoutId]);}
-    queuePaidCollectible(sql,checkoutId);
+    if(!cookiejar)queuePaidCollectible(sql,checkoutId);
     return {id:checkoutId,status:fullyRefunded?'refunded':'paid'};
   });
 }
@@ -374,15 +392,15 @@ export function paidDownload(a:Actor,grantId:string,accessRaw?:string):Response{
 }
 
 export async function deliverOneReceipt():Promise<boolean>{
-  const row=db().query("SELECT * FROM outbox WHERE kind IN ('paid_pdf_receipt','paid_dune_receipt') AND processed_at IS NULL ORDER BY created_at LIMIT 1").rows[0];
+  const lease=randomUUID();
+  const row=db().query("UPDATE outbox SET claimed_at=CURRENT_TIMESTAMP,claim_token=?1 WHERE id=(SELECT id FROM outbox WHERE kind IN ('paid_pdf_receipt','paid_dune_receipt','paid_cookiejar_receipt') AND processed_at IS NULL AND (claimed_at IS NULL OR claimed_at<datetime(CURRENT_TIMESTAMP,'-2 minutes')) ORDER BY created_at LIMIT 1) RETURNING *",[lease]).rows[0];
   if(!row)return false;
-  const payload=row.payload as {email:string;url?:string;gameUrl?:string;checkoutId:string};
+  const payload=row.payload as {email:string;url?:string;gameUrl?:string;returnUrl?:string;checkoutId:string};
   const delivered=await sendTransactionalEmail({
     to:payload.email,
-    subject:row.kind==='paid_dune_receipt'?'Your Dune Relay campaign pass':'Your RaidGuild Field Guide purchase',
-    text:row.kind==='paid_dune_receipt'?`Your campaign pass is linked to the RaidGuild Portal account used at checkout. Open Dune Relay: ${payload.gameUrl}\nYour Commerce library: ${process.env.APP_ORIGIN}/library\n\nPurchase reference: ${payload.checkoutId}`:`Thank you for your RaidGuild Field Guide purchase. Open this single-use link to access your PDF: ${payload.url}\n\nPurchase reference: ${payload.checkoutId}`,
+    subject:row.kind==='paid_dune_receipt'?'Your Dune Relay campaign pass':row.kind==='paid_cookiejar_receipt'?'Your CookieJar support receipt':'Your RaidGuild Field Guide purchase',
+    text:row.kind==='paid_dune_receipt'?`Your campaign pass is linked to the RaidGuild Portal account used at checkout. Open Dune Relay: ${payload.gameUrl}\nYour Commerce library: ${process.env.APP_ORIGIN}/library\n\nPurchase reference: ${payload.checkoutId}`:row.kind==='paid_cookiejar_receipt'?`Thank you for supporting CookieJar. This is a receipt of support; it does not unlock features or grant governance rights. Visit CookieJar: ${payload.returnUrl}\n\nPurchase reference: ${payload.checkoutId}`:`Thank you for your RaidGuild Field Guide purchase. Open this single-use link to access your PDF: ${payload.url}\n\nPurchase reference: ${payload.checkoutId}`,
   });
-  if(!delivered)return false;
-  db().query('UPDATE outbox SET processed_at=CURRENT_TIMESTAMP WHERE id=?1 AND processed_at IS NULL',[row.id]);
-  return true;
+  if(!delivered){db().query('UPDATE outbox SET claimed_at=NULL,claim_token=NULL WHERE id=?1 AND claim_token=?2 AND processed_at IS NULL',[row.id,lease]);return false}
+  return db().query('UPDATE outbox SET processed_at=CURRENT_TIMESTAMP,claimed_at=NULL,claim_token=NULL WHERE id=?1 AND claim_token=?2 AND processed_at IS NULL',[row.id,lease]).rowCount===1;
 }

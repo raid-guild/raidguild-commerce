@@ -27,7 +27,7 @@ const paths:Record<string,any>={
  '/api/v1/digital/free-claims':{post:endpoint('Claim the free PDF using a fresh Portal session',{type:'object',required:['quoteId'],properties:{quoteId:{type:'string'}}},'201','cookie')},
  '/api/v1/digital/library':{get:endpoint('List own PDF grants',undefined)},
  '/api/v1/digital/grants/{id}/download':{get:{summary:'Stream a private PDF for its grant owner',security:[{sessionCookie:[]}],parameters:[idParam('id')],responses:{'200':{description:'PDF stream',content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},'401':error,'404':error,'503':error}}},
- '/api/v1/digital/paid-checkouts':{post:endpoint('Create a paid PDF checkout from an owned quote',{type:'object',required:['quoteId','email'],properties:{quoteId:{type:'string'},email:{type:'string',format:'email'}}},'201','public')},
+ '/api/v1/digital/paid-checkouts':{post:endpoint('Create a paid digital checkout from an owned quote. CookieJar Supporter Pass accepts guest contributions above the payment minimum and emails a receipt after verified payment; it grants no access.',{type:'object',required:['quoteId','email'],properties:{quoteId:{type:'string'},email:{type:'string',format:'email'}}},'201','public')},
  '/api/v1/digital/paid-checkouts/{id}':{get:endpoint('Recheck an owned checkout against Shopify',undefined,'200','public',[idParam('id')])},
  '/api/v1/physical/test-checkouts':{post:endpoint('Create a physical Shopify test checkout from an owned quote',{type:'object',required:['quoteId','email'],properties:{quoteId:{type:'string'},email:{type:'string',format:'email'}}},'201','public')},
  '/api/v1/physical/test-checkouts/{id}':{get:endpoint('Recheck an owned physical test checkout against Shopify',undefined,'200','public',[idParam('id')])},

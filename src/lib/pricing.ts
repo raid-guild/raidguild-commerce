@@ -6,10 +6,11 @@ import { Readable } from 'node:stream';
 import { db, tx } from './db';
 import { type Actor, HttpError, id, requireUser } from './security';
 import { shopifyProduct, type ShopifyProduct } from './shopify';
-import { paidCheckoutReadiness, dunePaidReadiness, physicalCheckoutReadiness, physicalCheckoutEvidence, physicalCheckoutMode } from './config';
+import { paidCheckoutReadiness, dunePaidReadiness, cookiejarPaidReadiness, physicalCheckoutReadiness, physicalCheckoutEvidence, physicalCheckoutMode } from './config';
 import { assertBoundProductCurrent } from './creator';
 import { physicalPrice } from './physical-price';
 import {DUNE_PASS_ID,DUNE_PASS_SLUG,activeDuneAccess,duneEnvironment,dunePassEnabled,duneFreeReady,duneSuggestedMinor,requirePortalBuyer} from './access-entitlements';
+import {COOKIEJAR_SUPPORTER_ID,COOKIEJAR_SUPPORTER_SLUG,cookiejarEnabled,cookiejarSuggestedMinor,cookiejarPaymentMinimumMinor} from './cookiejar-supporter';
 
 export const FIELD_GUIDE_ID = 'rg:digital:field-guide-pdf';
 export const FIELD_GUIDE_SLUG = 'raidguild-field-guide-pdf';
@@ -99,9 +100,19 @@ export function assetReady():boolean {try { configuredAsset(); return true; } ca
 export function currentAsset(){return configuredAsset()}
 
 export async function createQuote(a:Actor,input:unknown) {
-  if(!digitalPocEnabled()&&!dunePassEnabled()&&!(process.env.APP_MODE==='preview'&&(process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'||process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT==='true'))) throw new HttpError(404,'NOT_FOUND');
+  if(!digitalPocEnabled()&&!dunePassEnabled()&&!cookiejarEnabled()&&!(process.env.APP_MODE==='preview'&&(process.env.ENABLE_PHYSICAL_TEST_CHECKOUT==='true'||process.env.ENABLE_PHYSICAL_LIVE_CHECKOUT==='true'))) throw new HttpError(404,'NOT_FOUND');
   const body=input as {productId?:unknown;variantId?:unknown;amountMinor?:unknown;checkoutIntent?:unknown};
   if(!body||typeof body.productId!=='string') throw new HttpError(422,'INVALID_QUOTE');
+  if(body.productId===COOKIEJAR_SUPPORTER_ID||body.productId===COOKIEJAR_SUPPORTER_SLUG){
+    if(!cookiejarEnabled())throw new HttpError(404,'NOT_FOUND');
+    if(body.variantId!==undefined||body.checkoutIntent!==undefined||body.amountMinor!==undefined&&(!Number.isSafeInteger(body.amountMinor)||Number(body.amountMinor)<1||Number(body.amountMinor)>10_000_000))throw new HttpError(422,'INVALID_AMOUNT');
+    const suggested=cookiejarSuggestedMinor(),amount=body.amountMinor===undefined?suggested:Number(body.amountMinor);
+    const floor=cookiejarPaymentMinimumMinor(),readiness=cookiejarPaidReadiness();
+    const status=amount<floor?'below_payment_cost':readiness.length?'paid_checkout_unavailable':'ready_paid';
+    const quote={id:id('quo'),productId:COOKIEJAR_SUPPORTER_ID,variantId:null,baseMinor:suggested,requestedMinor:amount,discountBps:0,finalMinor:amount,status,reason:status==='below_payment_cost'?'PAYMENT_COST_FLOOR':readiness[0]||null,currency:'USD',expiresInSeconds:QUOTE_LIFETIME_SECONDS};
+    tx(sql=>sql.query("INSERT INTO price_quotes(id,actor_key,user_id,product_id,variant_id,currency,base_minor,requested_minor,discount_bps,floor_minor,final_minor,status,reason,snapshot,expires_at) VALUES(?1,?2,?3,?4,NULL,'USD',?5,?6,0,?7,?8,?9,?10,?11,datetime(CURRENT_TIMESTAMP,'+10 minutes'))",[quote.id,a.key,a.userId||null,COOKIEJAR_SUPPORTER_ID,suggested,amount,floor,amount,status,quote.reason,{deliveryKind:'supporter_receipt',checkoutMode:process.env.COMMERCE_CHECKOUT_MODE}]));
+    return quote;
+  }
   if(body.productId===DUNE_PASS_ID||body.productId===DUNE_PASS_SLUG){
     if(!dunePassEnabled())throw new HttpError(404,'NOT_FOUND');
     const userId=requirePortalBuyer(a),environment=duneEnvironment();

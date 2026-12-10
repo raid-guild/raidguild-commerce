@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" role="img" aria-labelledby="title">
+  <title id="title">Cookiejar Supporter Pass</title>
+  <rect width="1000" height="1000" fill="#f2ecda"/>
+  <circle cx="500" cy="440" r="290" fill="#10302f"/>
+  <circle cx="398" cy="343" r="40" fill="#f2ecda"/>
+  <circle cx="606" cy="343" r="40" fill="#f2ecda"/>
+  <circle cx="500" cy="500" r="40" fill="#f2ecda"/>
+  <circle cx="356" cy="539" r="25" fill="#ef2f78"/>
+  <circle cx="644" cy="539" r="25" fill="#ef2f78"/>
+  <text x="500" y="820" text-anchor="middle" fill="#10302f" font-size="68" font-family="Arial,sans-serif" font-weight="800">COOKIEJAR</text>
+  <text x="500" y="885" text-anchor="middle" fill="#ef2f78" font-size="34" font-family="Arial,sans-serif" font-weight="700">SUPPORTER PASS</text>
+</svg>

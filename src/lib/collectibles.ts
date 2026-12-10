@@ -19,6 +19,7 @@ export function collectibleView(checkoutId:string){
 }
 export function optInCollectible(sql:Sql,a:Actor,checkoutId:string,input:any,proof:PurchaseProof={}){
  requireCollectibles();const checkout=ownedCheckout(a,checkoutId,proof);
+ if(checkout.product_id==='rg:digital:cookiejar-supporter-pass')throw new HttpError(422,'COLLECTIBLE_NOT_AVAILABLE');
  if(!input||input.confirmed!==true||input.disclaimerVersion!==COLLECTIBLE_DISCLAIMER_VERSION||typeof input.recipient!=='string'||!isAddress(input.recipient,{strict:true})||/^0x0{40}$/i.test(input.recipient))throw new HttpError(422,'INVALID_COLLECTIBLE_RECIPIENT_OR_CONSENT');
  if(!['creating','pending','paid'].includes(checkout.status)||checkout.refunded_minor>0)throw new HttpError(409,'COLLECTIBLE_PURCHASE_NOT_ELIGIBLE');
  const recipient=getAddress(input.recipient);

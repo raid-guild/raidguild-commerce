@@ -7,6 +7,7 @@ import { creatorEnabled } from './creator';
 import {transactionalEmailReady} from './transactional-email';
 import {resolvedStorefront} from './store-theme';
 import {duneEnvironment,dunePassEnabled,duneReturnUrl,duneFreeReady} from './access-entitlements';
+import {cookiejarEnabled,cookiejarReturnUrl,cookiejarVariantId} from './cookiejar-supporter';
 
 export type AppMode = 'demo' | 'preview';
 export type CatalogProvider = 'local' | 'shopify';
@@ -32,7 +33,19 @@ export type PhysicalCheckoutMode='shopify_test'|'live';
 export function physicalCheckoutMode():PhysicalCheckoutMode|null {const mode=process.env.COMMERCE_CHECKOUT_MODE;return mode==='shopify_test'||mode==='live'?mode:null;}
 export function publicConfig() {
   const reasons=paidCheckoutReadiness();
-  return { dunePassEnabled:dunePassEnabled(),duneFreeReady:duneFreeReady(),dunePaidReady:dunePaidReadiness().length===0,storefront:resolvedStorefront(),discounts:identityProvider()==='portal'?discountPolicy():{authenticatedBps:0,memberBps:0}, nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalCheckoutMode:physicalCheckoutMode(), physicalCheckoutReadiness:physicalCheckoutReadiness(), physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: identityProvider()==='portal' && appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||dunePassEnabled()||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
+  return { dunePassEnabled:dunePassEnabled(),duneFreeReady:duneFreeReady(),dunePaidReady:dunePaidReadiness().length===0,cookiejarSupporterEnabled:cookiejarEnabled(),cookiejarSupporterReady:cookiejarPaidReadiness().length===0,storefront:resolvedStorefront(),discounts:identityProvider()==='portal'?discountPolicy():{authenticatedBps:0,memberBps:0}, nftReceipts:{enabled:collectibleEnabled(),chainId:11155111,readiness:collectibleReadiness(),disclaimer:COLLECTIBLE_DISCLAIMER,disclaimerVersion:COLLECTIBLE_DISCLAIMER_VERSION}, mode: appMode(), catalogProvider: catalogProvider(), shopifyConfigured: Boolean(process.env.SHOPIFY_STOREFRONT_PRIVATE_TOKEN && process.env.SHOPIFY_STORE_DOMAIN), checkoutEnabled: reasons.length===0, checkoutReadiness:reasons, physicalCheckoutMode:physicalCheckoutMode(), physicalCheckoutReadiness:physicalCheckoutReadiness(), physicalTestCheckoutReadiness:physicalTestCheckoutReadiness(), submissionsEnabled: appMode() === 'demo' || creatorEnabled(), creatorWorkflowEnabled:creatorEnabled(), digitalPocEnabled: appMode() === 'preview' && process.env.ENABLE_DIGITAL_POC === 'true', portalAuthEnabled: identityProvider()==='portal' && appMode() === 'preview' && (process.env.ENABLE_DIGITAL_POC === 'true'||dunePassEnabled()||creatorEnabled()) && process.env.ENABLE_PORTAL_AUTH_IN_PREVIEW === 'true' && Boolean(process.env.PORTAL_ISSUER && process.env.PORTAL_LAUNCH_SECRET), freeClaimReady:freeClaimReady(), portalLaunchUrl:trustedPortalLaunchUrl() };
+}
+export function cookiejarPaidReadiness():string[]{
+  const reasons:string[]=[];
+  if(!cookiejarEnabled())reasons.push('COOKIEJAR_SUPPORTER_DISABLED');
+  if(process.env.ENABLE_PAID_DIGITAL_CHECKOUT_POC!=='true')reasons.push('PAID_CHECKOUT_FLAG_OFF');
+  if(!['shopify_test','live'].includes(process.env.COMMERCE_CHECKOUT_MODE||''))reasons.push('CHECKOUT_MODE_NOT_CONFIGURED');
+  if(!adminConfigured())reasons.push('SHOPIFY_ADMIN_NOT_CONFIGURED');
+  try{cookiejarVariantId()}catch{reasons.push('COOKIEJAR_VARIANT_NOT_CONFIGURED')}
+  if(!process.env.SHOPIFY_WEBHOOK_SECRET)reasons.push('SHOPIFY_WEBHOOK_NOT_CONFIGURED');
+  if(!transactionalEmailReady())reasons.push('PURCHASE_EMAIL_NOT_CONFIGURED');
+  try{cookiejarReturnUrl()}catch{reasons.push('COOKIEJAR_RETURN_URL_NOT_CONFIGURED')}
+  return reasons;
 }
 
 export function paidCheckoutReadiness():string[]{

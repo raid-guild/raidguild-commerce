@@ -137,10 +137,14 @@ export function migrate(): void {
       database.exec(readFileSync(fileURLToPath(new URL('../../sql/015_member_contribution_capture_evidence.sql', import.meta.url)), 'utf8'));
       database.prepare('INSERT INTO schema_migrations(version) VALUES(15)').run();
     }
+    if (!database.prepare('SELECT 1 FROM schema_migrations WHERE version = 16').get()) {
+      database.exec(readFileSync(fileURLToPath(new URL('../../sql/016_cookiejar_supporter.sql', import.meta.url)), 'utf8'));
+      database.prepare('INSERT INTO schema_migrations(version) VALUES(16)').run();
+    }
 
   }).immediate();
 }
 
 export function healthySchema(): boolean {
-  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 15').get());
+  return Boolean(open().prepare('SELECT 1 FROM schema_migrations WHERE version = 16').get());
 }

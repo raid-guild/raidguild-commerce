@@ -52,6 +52,11 @@ export async function verifyDigitalVariant(variantId:string):Promise<void>{
   const result=await adminGraphql<{node:{id?:string;inventoryItem?:{requiresShipping?:boolean}}|null}>(variantQuery,{id:variantId});
   if(result.node?.id!==variantId||result.node.inventoryItem?.requiresShipping!==false)throw new HttpError(409,'DIGITAL_VARIANT_NOT_VERIFIED');
 }
+export async function verifyCookiejarVariant(variantId:string,productId:string):Promise<void>{
+  if(!variantPattern.test(variantId))throw new HttpError(422,'INVALID_VARIANT_ID');
+  const result=await adminGraphql<{node:{id?:string;inventoryItem?:{requiresShipping?:boolean};product?:{id?:string;status?:string}}|null}>(variantQuery,{id:variantId});
+  if(result.node?.id!==variantId||result.node.inventoryItem?.requiresShipping!==false||result.node.product?.id!==productId||result.node.product.status!=='ACTIVE')throw new HttpError(409,'COOKIEJAR_VARIANT_NOT_VERIFIED');
+}
 export async function verifyContributionVariant(variantId:string,productId:string,amountMinor:number):Promise<void>{
   if(!variantPattern.test(variantId)||!/^gid:\/\/shopify\/Product\/[1-9][0-9]{0,19}$/.test(productId))throw new HttpError(422,'INVALID_CONTRIBUTION_PRODUCT');
   const result=await adminGraphql<{node:{id?:string;price?:string;inventoryItem?:{requiresShipping?:boolean};product?:{id?:string;status?:string}}|null}>(variantQuery,{id:variantId});
